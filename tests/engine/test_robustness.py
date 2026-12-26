@@ -157,7 +157,7 @@ def test_missing_timestamps_never_pass_silently(engine, make_wav, tmp_path):
         pytest.skip("bu ffmpeg sürümü kodlarken boşluğu kendisi dolduruyor")
     result = engine.separate(source, tmp_path / "out", FAST)
     version = subprocess.run(
-        [paths.ffmpeg_exe(), "-version"], capture_output=True, text=True
+        [paths.ffmpeg_exe(), "-version"], check=False, capture_output=True, text=True
     ).stdout.splitlines()[0]
     assert result.warnings, (
         f"uyarı yok: {version}; paketler {packets:.2f} sn, çözülen {result.source.duration:.2f} sn"
