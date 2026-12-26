@@ -64,10 +64,11 @@ def make_wav(seconds: float = 1.0, rate: int = 44100, channels: int = 2) -> byte
 
 
 def upload(client, content: bytes | None = None, filename: str = "şarkı.wav", **options):
+    """Seçenek verilmezse alt kanalsız, altı kanallı iş açar."""
     return client.post(
         "/api/jobs",
         files={"file": (filename, content or make_wav(), "audio/wav")},
-        data={"options": json.dumps({"preset": "studio", **options})},
+        data={"options": json.dumps({"preset": "studio", "auto_split": False, **options})},
     )
 
 

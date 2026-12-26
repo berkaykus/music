@@ -12,7 +12,7 @@ from server_helpers import local_client, upload, wait_for
 from stemlab.server import web
 from stemlab.server.app import create_app
 from stemlab.server.schemas import STEM_COLORS, STEM_LABELS
-from stemlab.types import DRUM_SUBSTEMS, MAIN_STEMS, VOCAL_SUBSTEMS
+from stemlab.types import MAIN_STEMS, SUBSTEM_PARENTS
 
 
 def test_health_and_presets(client):
@@ -28,12 +28,13 @@ def test_health_and_presets(client):
     presets = client.get("/api/presets").json()
     assert set(presets[0]) == {
         "id", "label", "description", "stems", "models",
-        "supports_drum_split", "supports_vocal_split", "relative_speed",
+        "supports_drum_split", "supports_vocal_split", "supports_other_split", "relative_speed",
     }  # fmt: skip
+    assert [p["supports_other_split"] for p in presets] == [False, True, True]
 
 
 def test_every_stem_has_label_and_distinct_color():
-    names = {*MAIN_STEMS, *DRUM_SUBSTEMS, *VOCAL_SUBSTEMS}
+    names = {*MAIN_STEMS, *SUBSTEM_PARENTS}
     assert set(STEM_LABELS) == set(STEM_COLORS) == names
     assert len(set(STEM_COLORS.values())) == len(names)
 

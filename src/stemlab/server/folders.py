@@ -21,7 +21,7 @@ from stemlab.types import DesktopBridge, Engine
 
 from . import fsutil
 from .exports import disk_is_full, os_errors, prepare_export, write_export
-from .schemas import FolderExportOut, FolderExportRequest, Job
+from .schemas import STEM_LABELS, FolderExportOut, FolderExportRequest, Job
 from .storage import Storage
 
 log = logging.getLogger("stemlab.server")
@@ -182,7 +182,8 @@ def _folder_error(
         return HTTPException(404, f"Klasör bulunamadı: {folder}")
     if disk_is_full(exc, folder):
         return HTTPException(507, "Seçilen klasörün bulunduğu diskte yeterli yer yok.")
-    if _path_is_invalid(exc, workdir / ".export-00000000" / f"{base_name} - backing_vocals.flac"):
+    longest = f"{base_name} - {max(STEM_LABELS, key=len)}.flac"
+    if _path_is_invalid(exc, workdir / ".export-00000000" / longest):
         return HTTPException(
             422,
             "Dosya yolu Windows'un izin verdiğinden uzun ya da ad bu klasörde kullanılamıyor. "

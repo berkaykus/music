@@ -219,6 +219,22 @@ def test_export_single_multichannel_mixdown(client, engine, data_dir):
     assert_tmp_empty(data_dir)
 
 
+def test_a_channel_and_its_parts_are_never_summed_together(client, engine):
+    url = f"/api/jobs/{done_job(client, auto_split=True)['id']}/export"
+    client.post(url, json={"layout": "mixdown"})  # varsayılan: hiçbir düzeyden alt kanal yok
+    assert len(engine.last_export[0]) == 6
+    for layout in ("mixdown", "multichannel"):
+        # doğrudan parça, iki düzey aşağıdaki parça, ara düzey
+        for stems in (["drums", "kick"], ["sax", "bass", "other"], ["wind", "wind_rest"]):
+            response = client.post(url, json={"layout": layout, "stems": stems})
+            assert response.status_code == 422, (layout, stems)
+            assert "iki kez" in response.json()["detail"]
+        parts = ["bass", "sax", "wind_rest", "keys", "other_rest"]
+        assert client.post(url, json={"layout": layout, "stems": parts}).status_code == 200
+    # ayrı dosyalarda ses toplanmaz; ikisi birlikte istenebilir
+    assert client.post(url, json={"stems": ["other", "wind", "sax"]}).status_code == 200
+
+
 IMPOSSIBLE_EXPORTS = [
     {"layout": "multichannel", "format": "mp3"},
     {"layout": "multichannel", "format": "flac"},  # 12 ses kanalı > FLAC sınırı 8

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { ExportFormat, ExportLayout, FolderExport, Job } from "../api/types";
-import { childrenOf, rootsOf } from "../audio/mix";
+import { partsOf, rootsOf, treeRows } from "../audio/mix";
 import {
   BITRATES,
   FORMATS,
@@ -30,7 +30,8 @@ type Phase = { kind: "idle" } | { kind: "busy"; since: number; received: number 
   | { kind: "written"; result: FolderExport };
 
 export function ExportDialog({ job, levels, onClose }: { job: Job; levels: Record<string, number>; onClose: () => void }) {
-  const { stems } = job;
+  const rows = treeRows(job.stems);
+  const stems = rows.map((r) => r.stem); // every part right after its stem, in the list and in the request
   const desktop = useSystem()?.desktop ?? false;
   const [folder, setFolder] = useState(lastFolder);
   const main = rootsOf(stems).filter((s) => !s.silent).map((s) => s.name);
@@ -72,10 +73,10 @@ export function ExportDialog({ job, levels, onClose }: { job: Job; levels: Recor
     setPhase({ kind: "idle" });
   };
 
-  // In one multichannel file the finest selection is the parts in place of their whole stem.
-  const finest = stems
-    .filter((s) => !s.silent && (!multi || childrenOf(stems, s.name).length === 0))
-    .map((s) => s.name);
+  // The parts replace their whole stem. "All" holds both, which only separate files can.
+  const parts = partsOf(stems).map((s) => s.name);
+  const all = stems.filter((s) => !s.silent).map((s) => s.name);
+  const nested = rows.some((r) => r.depth > 0);
 
   async function choosePath(): Promise<string | null | typeof NO_DIALOG> {
     setError(null);
@@ -159,16 +160,17 @@ export function ExportDialog({ job, levels, onClose }: { job: Job; levels: Recor
             ) : (
               <p className="select-links">
                 <button type="button" className="link" onClick={() => choose(main)}>{t.export.selectMain}</button>
-                <button type="button" className="link" onClick={() => choose(finest)}>{multi ? t.export.selectParts : t.export.selectAll}</button>
+                {nested && <button type="button" className="link" onClick={() => choose(parts)}>{t.export.selectParts}</button>}
+                {nested && !multi && <button type="button" className="link" onClick={() => choose(all)}>{t.export.selectAll}</button>}
                 <button type="button" className="link" onClick={() => choose([])}>{t.export.selectNone}</button>
               </p>
             )}
             <ul>
-              {stems.map((s) => {
+              {rows.map(({ stem: s, depth }) => {
                 const level = levels[s.name]!;
                 const on = mixdown ? level !== -Infinity : selected.includes(s.name);
                 return (
-                  <li key={s.name} data-child={s.parent ? true : undefined} data-off={(mixdown && !on) || undefined}>
+                  <li key={s.name} style={{ paddingLeft: depth * 26 }} data-off={(mixdown && !on) || undefined}>
                     <label className="check">
                       {!mixdown && <input type="checkbox" checked={on} onChange={(e) => toggle(s.name, e.target.checked)} />}
                       <i className="swatch" style={{ background: s.color }} />
@@ -195,7 +197,7 @@ export function ExportDialog({ job, levels, onClose }: { job: Job; levels: Recor
               }))}
               onChange={(format) => set({ format })}
             />
-            {multi && stems.some((s) => s.parent) && <p className="hint">{t.export.noDoubles}</p>}
+            {multi && nested && <p className="hint">{t.export.noDoubles}</p>}
             {multi && <p className="hint">{flacBlocked ? t.export.flacLimit : t.export.multiFormats}</p>}
             {lossy ? (
               <Segmented

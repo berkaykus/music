@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { Job, Preset } from "../api/types";
+import { partsOf } from "../audio/mix";
 import { DeleteJob } from "../components/DeleteJob";
 import { Icon } from "../components/ui";
 import { bytes, clock, decimal, errorText, percent, when } from "../lib/format";
 import { isActive, useJobs, useLeaveWarning } from "../lib/hooks";
 import { Link, jobUrl, navigate } from "../lib/router";
+import { canSplit, jobOptions, loadSplit, saveSplit, type SplitChoice } from "../lib/split-choice";
 import { gpuState, lowSpace, useSystem } from "../lib/system";
 import { t } from "../strings";
 
@@ -104,8 +106,7 @@ function UploadForm({ device }: { device: string | undefined }) {
   const [file, setFile] = useState<File | null>(null);
   const [several, setSeveral] = useState(false);
   const [presetId, setPresetId] = useState<string | null>(null);
-  const [splitDrums, setSplitDrums] = useState(false);
-  const [splitVocals, setSplitVocals] = useState(false);
+  const [split, setSplit] = useState(loadSplit);
   const [sent, setSent] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const input = useRef<HTMLInputElement>(null);
@@ -125,7 +126,18 @@ function UploadForm({ device }: { device: string | undefined }) {
   // "studio" gains very little over this one for about three times the processing time.
   const preset =
     presets?.find((p) => p.id === presetId) ?? presets?.find((p) => p.id === DEFAULT_PRESET) ?? presets?.[0] ?? null;
-  const anySplit = preset && (preset.supports_drum_split || preset.supports_vocal_split);
+
+  const changeSplit = (patch: Partial<SplitChoice>) => {
+    const next = { ...split, ...patch };
+    setSplit(next);
+    saveSplit(next);
+  };
+
+  const parts = [
+    { key: "drums", available: preset?.supports_drum_split, label: t.upload.splitDrums, hint: t.upload.splitDrumsHint },
+    { key: "vocals", available: preset?.supports_vocal_split, label: t.upload.splitVocals, hint: t.upload.splitVocalsHint },
+    { key: "other", available: preset?.supports_other_split, label: t.upload.splitOther, hint: t.upload.splitOtherHint },
+  ] as const;
 
   async function submit() {
     if (!file || !preset || busy) return;
@@ -133,16 +145,7 @@ function UploadForm({ device }: { device: string | undefined }) {
     setSent(0);
     upload.current = new AbortController();
     try {
-      const job = await api.createJob(
-        file,
-        {
-          preset: preset.id,
-          split_drums: splitDrums && preset.supports_drum_split,
-          split_vocals: splitVocals && preset.supports_vocal_split,
-        },
-        setSent,
-        upload.current.signal,
-      );
+      const job = await api.createJob(file, jobOptions(preset, split), setSent, upload.current.signal);
       navigate(jobUrl(job.id));
     } catch (e) {
       if (!(e instanceof DOMException)) setError(errorText(e));
@@ -214,25 +217,38 @@ function UploadForm({ device }: { device: string | undefined }) {
       {preset && (
         <fieldset className="splits" disabled={busy}>
           <legend className="field-label">{t.upload.splits}</legend>
-          {preset.supports_vocal_split && (
-            <label className="check">
-              <input type="checkbox" checked={splitVocals} onChange={(e) => setSplitVocals(e.target.checked)} />
-              <span>
-                {t.upload.splitVocals}
-                <small>{t.upload.splitVocalsHint}</small>
-              </span>
-            </label>
+          {canSplit(preset) ? (
+            <div>
+              {(["auto", "manual"] as const).map((mode) => (
+                <label key={mode} className="preset">
+                  <input type="radio" name="split" checked={split.mode === mode} onChange={() => changeSplit({ mode })} />
+                  <span className="preset-text">
+                    <strong>{mode === "auto" ? t.upload.splitAuto : t.upload.splitManual}</strong>
+                    <span>{mode === "auto" ? t.upload.splitAutoHint : t.upload.splitManualHint}</span>
+                  </span>
+                </label>
+              ))}
+              {split.mode === "manual" && (
+                <div className="split-parts" role="group" aria-label={t.upload.splitManual}>
+                  {parts.filter((part) => part.available).map((part) => (
+                    <label key={part.key} className="check">
+                      <input
+                        type="checkbox"
+                        checked={split[part.key]}
+                        onChange={(e) => changeSplit({ [part.key]: e.target.checked })}
+                      />
+                      <span>
+                        {part.label}
+                        <small>{part.hint}</small>
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              )}
+            </div>
+          ) : (
+            <p className="muted">{t.upload.noSplits(preset.label)}</p>
           )}
-          {preset.supports_drum_split && (
-            <label className="check">
-              <input type="checkbox" checked={splitDrums} onChange={(e) => setSplitDrums(e.target.checked)} />
-              <span>
-                {t.upload.splitDrums}
-                <small>{t.upload.splitDrumsHint}</small>
-              </span>
-            </label>
-          )}
-          {!anySplit && <p className="muted">{t.upload.noSplits(preset.label)}</p>}
         </fieldset>
       )}
 
@@ -277,7 +293,7 @@ function History() {
                   {job.status === "running" && ` ${percent(job.progress)}`}
                 </span>
                 {job.source && <span>{clock(job.source.duration)}</span>}
-                {job.stems.length > 0 && <span>{t.history.channels(job.stems.length)}</span>}
+                {job.stems.length > 0 && <span>{t.history.channels(partsOf(job.stems).length)}</span>}
                 <span>{when(job.created_at)}</span>
               </span>
               {isActive(job) && <progress max={1} value={job.progress} aria-hidden="true" />}

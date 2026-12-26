@@ -33,7 +33,10 @@ def test_finished_job_matches_contract(client, data_dir):
     assert job["progress"] == 1.0 and job["queue_position"] == 0
     assert job["created_at"] <= job["started_at"] <= job["finished_at"]
     assert job["created_at"].endswith("Z") and job["finished_at"].endswith("Z")
-    assert job["options"] == {"preset": "studio", "split_drums": True, "split_vocals": False}
+    assert job["options"] == {
+        "preset": "studio", "split_drums": True, "split_vocals": False, "split_other": False,
+        "auto_split": False,
+    }  # fmt: skip
     assert set(job["source"]) == {"duration", "sample_rate", "channels", "codec", "bit_depth"}
     assert len(job["stems"]) == 12
     assert set(job["stems"][0]) == {
@@ -49,6 +52,72 @@ def test_finished_job_matches_contract(client, data_dir):
     # son kayıt, durum yayımlandıktan hemen sonra yazılır
     wait_for(lambda: {p.name for p in folder.iterdir()} == expected)
     assert not any((data_dir / "tmp").iterdir())
+
+
+def new_options(client, raw: str | None) -> dict:
+    data = {} if raw is None else {"options": raw}
+    response = client.post("/api/jobs", files={"file": ("a.wav", make_wav())}, data=data)
+    assert response.status_code == 201, response.text
+    wait_status(client, response.json()["id"], "done")
+    return response.json()["options"]
+
+
+def test_new_jobs_are_split_automatically(client, engine):
+    for raw in (None, "", "{}", '{"preset": "balanced"}'):
+        assert new_options(client, raw)["auto_split"] is True, raw
+        assert engine.last_options.auto_split is True
+    # açık seçim, eski istemcinin yalnızca split_* göndermesi dahil, olduğu gibi uygulanır
+    for raw in (
+        '{"auto_split": false}',
+        '{"split_drums": true}',
+        '{"preset": "studio", "split_drums": false, "split_vocals": false}',
+        '{"split_other": true}',
+    ):
+        options = new_options(client, raw)
+        assert options["auto_split"] is engine.last_options.auto_split is False, raw
+        assert options["split_drums"] is engine.last_options.split_drums
+        assert options["split_other"] is engine.last_options.split_other
+
+
+def test_unsupported_split_is_rejected_only_in_manual_mode(client):
+    for flag in ("split_drums", "split_vocals", "split_other"):
+        response = upload(client, preset="fast", **{flag: True})
+        assert response.status_code == 422 and "Hızlı" in response.json()["detail"]
+        assert upload(client, preset="fast", auto_split=True, **{flag: True}).status_code == 201
+
+
+def test_automatic_split_with_nested_channels(client, engine):
+    engine.empty = {"drums"}
+    job = done_job(client, auto_split=True)
+    parents = {s["name"]: s["parent"] for s in job["stems"]}
+    assert "kick" not in parents  # boş kanal bölünmez
+    assert (parents["lead_vocals"], parents["wind"], parents["sax"]) == ("vocals", "other", "wind")
+    labels = {s["name"]: s["label"] for s in job["stems"]}
+    assert (labels["wind"], labels["wind_rest"]) == ("Üflemeliler", "Üflemeliler (kalan)")
+
+
+def test_unknown_channel_names_are_kept(client, engine):
+    engine.extra = {"theremin": "other", "theremin_low": "theremin"}
+    job = done_job(client)
+    stem = next(s for s in job["stems"] if s["name"] == "theremin_low")
+    assert (stem["label"], stem["parent"]) == ("theremin_low", "theremin")
+    url = f"/api/jobs/{job['id']}"
+    for path in ("audio", "peaks", "download"):
+        assert client.get(f"{url}/stems/theremin_low/{path}").status_code == 200
+    body = {"layout": "mixdown", "stems": ["theremin", "theremin_low"]}
+    assert client.post(f"{url}/export", json=body).status_code == 422
+
+
+def test_jobs_saved_before_automatic_split_still_load(engine, data_dir):
+    with local_client(create_app(engine, data_dir)) as client:
+        job_id = done_job(client)["id"]
+    path = data_dir / "jobs" / job_id / "job.json"
+    record = json.loads(path.read_text("utf-8"))
+    del record["options"]["auto_split"], record["options"]["split_other"]
+    path.write_text(json.dumps(record), "utf-8")
+    with local_client(create_app(engine, data_dir)) as client:
+        options = client.get(f"/api/jobs/{job_id}").json()["options"]
+        assert options["auto_split"] is options["split_other"] is False
 
 
 def test_one_job_at_a_time_in_order(client, engine):

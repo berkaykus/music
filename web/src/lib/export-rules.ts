@@ -1,4 +1,5 @@
 import type { BitDepth, ExportFormat, ExportLayout, ExportRequest, Stem } from "../api/types";
+import { ancestorsOf } from "../audio/mix";
 
 export const FORMATS: ExportFormat[] = ["wav", "flac", "aiff", "mp3", "m4a", "ogg"];
 export const SAMPLE_RATES = [44100, 48000, 88200, 96000];
@@ -41,26 +42,23 @@ export function normalize(choice: ExportChoice, stemCount: number): ExportChoice
 }
 
 /**
- * Applies a click on one stem. In a multichannel file a stem and its parts must not both be
- * present, that sound would be there twice; as separate files both are fine.
+ * Applies a click on one stem. In a multichannel file a stem and its parts, however deep, must not
+ * both be present, that sound would be there twice; as separate files both are fine.
  */
 export function toggleStem(stems: Stem[], selected: string[], name: string, on: boolean, layout: ExportLayout): string[] {
-  const parentOf = (n: string) => stems.find((s) => s.name === n)?.parent ?? null;
   const next = new Set(selected);
   if (on) next.add(name);
   else next.delete(name);
   if (on && layout === "multichannel")
-    for (const other of selected) if (parentOf(other) === name || parentOf(name) === other) next.delete(other);
+    for (const other of selected)
+      if (ancestorsOf(stems, other).includes(name) || ancestorsOf(stems, name).includes(other)) next.delete(other);
   return stems.map((s) => s.name).filter((n) => next.has(n)); // mixer order, whatever the order of clicks
 }
 
 /** Drops parts whose whole stem is selected too, when the layout cannot hold both. */
 export function withoutDoubles(stems: Stem[], selected: string[], layout: ExportLayout): string[] {
   if (layout !== "multichannel") return selected;
-  return selected.filter((n) => {
-    const parent = stems.find((s) => s.name === n)?.parent;
-    return !parent || !selected.includes(parent);
-  });
+  return selected.filter((n) => !ancestorsOf(stems, n).some((a) => selected.includes(a)));
 }
 
 /** `levels` are the mixer's effective levels in dB; only a mixdown uses them. */

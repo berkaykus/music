@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, 
 import { api } from "../api/client";
 import type { Job, Stem } from "../api/types";
 import { MultitrackEngine, type EngineState } from "../audio/engine";
-import { childrenOf, dbToGain, mixLevels, rootsOf, stripOf, type StripState } from "../audio/mix";
+import { childrenOf, dbToGain, mixLevels, rootsOf, stripOf, treeRows, type StripState, type TreeRow } from "../audio/mix";
 import { clock, khz } from "../lib/format";
 import { loadMix, saveMix } from "../lib/mix-storage";
 import { useStemSave } from "../lib/save";
@@ -205,11 +205,13 @@ export function Mixer({ job, back }: { job: Job; back: ReactNode }) {
     else meters.current.delete(id);
   };
 
-  const row = (stem: Stem, parent?: Stem) => {
+  const isSplit = (s: Stem) => stripOf(mix, s.name).split;
+  const row = ({ stem, depth }: TreeRow) => {
     const strip = stripOf(mix, stem.name);
     const children = childrenOf(stems, stem.name);
     const split = children.length > 0 && strip.split;
-    const heard = split ? children.some((c) => levels[c.name] !== -Infinity) : levels[stem.name] !== -Infinity;
+    const isHeard = (s: Stem): boolean => levels[s.name] !== -Infinity || childrenOf(stems, s.name).some(isHeard);
+    const heard = isHeard(stem);
     const failed = state.tracks[stem.name] === "failed";
     const wave = peaks[stem.name];
     return (
@@ -218,15 +220,15 @@ export function Mixer({ job, back }: { job: Job; back: ReactNode }) {
         className="track"
         role="group"
         aria-label={stem.label}
-        data-child={parent ? true : undefined}
+        data-child={depth > 0 || undefined}
         data-silent={stem.silent || undefined}
         data-quiet={!heard || original || undefined}
         data-split={split || undefined}
-        style={{ "--stem": stem.color } as CSSProperties}
+        style={{ "--stem": stem.color, "--depth": depth } as CSSProperties}
       >
         <div className="strip">
           <div className="strip-head">
-            <strong>{stem.label}</strong>
+            <strong title={stem.label}>{stem.label}</strong>
             {children.length > 0 && (
               <Segmented
                 legend={t.mixer.splitOf(stem.label)}
@@ -352,10 +354,7 @@ export function Mixer({ job, back }: { job: Job; back: ReactNode }) {
               )}
             </div>
           </div>
-          {rootsOf(stems).map((stem) => {
-            const children = childrenOf(stems, stem.name);
-            return [row(stem), ...(stripOf(mix, stem.name).split ? children.map((c) => row(c, stem)) : [])];
-          })}
+          {treeRows(stems, isSplit).map(row)}
         </div>
       </div>
 

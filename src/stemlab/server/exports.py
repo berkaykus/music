@@ -56,16 +56,38 @@ class TemporaryFileResponse(FileResponse):
             self._janitor.discard(self._cleanup_dir)
 
 
+def _ancestors(name: str, parents: dict[str, str | None]) -> list[str]:
+    """Kanalın bu işteki üst kanalları, yakından uzağa; derinlik sınırı yoktur."""
+    chain: list[str] = []
+    parent = parents.get(name)
+    while parent in parents and parent != name and parent not in chain:
+        chain.append(parent)
+        parent = parents[parent]
+    return chain
+
+
 def select_stems(job: Job, request: ExportRequest) -> list[str]:
     """İsteği işin gerçek kanallarına göre denetler; olanaksız birleşimler 422 verir."""
-    available = {s.name: s for s in job.stems}
+    available = {s.name: s.parent for s in job.stems}
     names = list(dict.fromkeys(request.stems or []))
     if not names:
-        names = [s.name for s in job.stems if s.parent is None]
+        names = [n for n in available if not _ancestors(n, available)]
     unknown = [n for n in [*names, *request.gains_db] if n not in available]
     if unknown:
         labels = [STEM_LABELS.get(n, n) for n in dict.fromkeys(unknown)]
         raise HTTPException(422, f"Bu işte olmayan kanal: {', '.join(labels)}")
+
+    if request.layout != "separate":
+        # Üst kanal, parçalarının toplamıdır: tek dosyada birlikte olurlarsa aynı ses iki kez girer.
+        for name in names:
+            parent = next((p for p in _ancestors(name, available) if p in names), None)
+            if parent is not None:
+                part, whole = (STEM_LABELS.get(n, n) for n in (name, parent))
+                raise HTTPException(
+                    422,
+                    f"{part}, {whole} kanalının parçasıdır; ikisi aynı dosyaya birlikte "
+                    "konursa ses iki kez girer. Birini seçimden çıkarın.",
+                )
 
     fmt = request.format
     if request.layout == "multichannel":

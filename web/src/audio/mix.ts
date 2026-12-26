@@ -17,35 +17,69 @@ export type MixState = Record<string, StripState>;
 export const NEUTRAL: StripState = { level: 0, mute: false, solo: false, split: false };
 
 export const stripOf = (mix: MixState, name: string): StripState => mix[name] ?? NEUTRAL;
-export const childrenOf = (stems: Stem[], name: string) => stems.filter((s) => s.parent === name);
-export const rootsOf = (stems: Stem[]) => stems.filter((s) => !s.parent || !stems.some((p) => p.name === s.parent));
+
+// ---- stem tree: a stem may have parts, a part may have parts of its own, to any depth ----
+
+export const childrenOf = (stems: Stem[], name: string) => stems.filter((s) => s.parent === name && s.name !== name);
+
+/** Names of the stems this one is a part of, nearest first. Stops at a parent the job does not have. */
+export function ancestorsOf(stems: Stem[], name: string): string[] {
+  const chain: string[] = [];
+  let parent = stems.find((s) => s.name === name)?.parent;
+  while (parent && parent !== name && !chain.includes(parent)) {
+    const found = stems.find((s) => s.name === parent);
+    if (!found) break;
+    chain.push(found.name);
+    parent = found.parent;
+  }
+  return chain;
+}
+
+export const rootsOf = (stems: Stem[]) => stems.filter((s) => ancestorsOf(stems, s.name).length === 0);
+
+export interface TreeRow {
+  stem: Stem;
+  /** 0 for a main stem. */
+  depth: number;
+}
+
+/** Every stem right after the one it is a part of; the parts of a stem are left out when `open` says so. */
+export function treeRows(stems: Stem[], open: (stem: Stem) => boolean = () => true): TreeRow[] {
+  const visit = (level: Stem[], depth: number): TreeRow[] =>
+    level.flatMap((stem) => [
+      { stem, depth },
+      ...(open(stem) ? visit(childrenOf(stems, stem.name), depth + 1) : []),
+    ]);
+  return visit(rootsOf(stems), 0);
+}
+
+/** The finest non-empty stems; together they hold every sound exactly once. */
+export const partsOf = (stems: Stem[]) =>
+  stems.filter((s) => !s.silent && !childrenOf(stems, s.name).some((c) => !c.silent));
 
 /**
  * What each stem contributes, in dB (-Infinity = not heard).
  *
- * A stem and its children never sound together. "Whole" plays the stem; "split" plays the children
- * and turns the stem's own strip into their group fader, mute and solo.
+ * A stem and its parts never sound together. "Whole" plays the stem; "split" plays its parts
+ * and turns the stem's own strip into their group fader, mute and solo. A part can be split again.
  */
 export function mixLevels(stems: Stem[], mix: MixState): Record<string, number> {
-  const roots = rootsOf(stems);
-  const groups = roots.map((root) => {
-    const children = childrenOf(stems, root.name);
-    return { root, children: children.length > 0 && stripOf(mix, root.name).split ? children : [] };
-  });
-  const solo = (s: Stem) => stripOf(mix, s.name).solo;
-  const anySolo = groups.some((g) => solo(g.root) || g.children.some(solo));
-
   const levels: Record<string, number> = Object.fromEntries(stems.map((s) => [s.name, -Infinity]));
-  for (const { root, children } of groups) {
-    const bus = stripOf(mix, root.name);
-    const childSolo = children.some(solo);
-    if (bus.mute || (anySolo && !bus.solo && !childSolo)) continue;
-    if (children.length === 0) levels[root.name] = bus.level;
-    for (const child of children) {
-      const strip = stripOf(mix, child.name);
-      if (!strip.mute && (!childSolo || strip.solo)) levels[child.name] = round(bus.level + strip.level);
+  /** Parts in use: solo and mute of parts that are not shown have no effect. */
+  const partsInUse = (s: Stem) => (stripOf(mix, s.name).split ? childrenOf(stems, s.name) : []);
+  const hasSolo = (s: Stem): boolean => stripOf(mix, s.name).solo || partsInUse(s).some(hasSolo);
+  const play = (level: Stem[], bus: number) => {
+    const anySolo = level.some(hasSolo);
+    for (const stem of level) {
+      const strip = stripOf(mix, stem.name);
+      if (strip.mute || (anySolo && !hasSolo(stem))) continue;
+      const parts = partsInUse(stem);
+      const sum = round(bus + strip.level);
+      if (parts.length) play(parts, sum);
+      else levels[stem.name] = sum;
     }
-  }
+  };
+  play(rootsOf(stems), 0);
   return levels;
 }
 

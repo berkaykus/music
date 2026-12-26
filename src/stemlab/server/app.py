@@ -65,7 +65,8 @@ _UPLOAD_SCHEMA = {
                         "file": {"type": "string", "format": "binary"},
                         "options": {
                             "type": "string",
-                            "description": 'JSON: {"preset","split_drums","split_vocals"}',
+                            "description": 'JSON: {"preset","auto_split",'
+                            '"split_drums","split_vocals","split_other"}',
                         },
                     },
                 }
@@ -352,16 +353,22 @@ def create_app(
 
 def _parse_options(engine: Engine, raw: str | None) -> JobOptions:
     try:
-        options = JobOptions.model_validate_json(raw) if raw else JobOptions()
+        options = JobOptions.for_new_job(raw)
     except ValidationError as exc:
         raise HTTPException(422, "'options' alanı geçerli bir JSON nesnesi değil.") from exc
     preset = next((p for p in engine.list_presets() if p.id == options.preset), None)
     if preset is None:
         raise HTTPException(422, f"Bilinmeyen ön ayar: {options.preset}")
+    if options.auto_split:  # motor split_* alanlarına bakmaz
+        return options
     if options.split_drums and not preset.supports_drum_split:
         raise HTTPException(422, f"'{preset.label}' ön ayarı davul alt ayırmasını desteklemiyor.")
     if options.split_vocals and not preset.supports_vocal_split:
         raise HTTPException(422, f"'{preset.label}' ön ayarı vokal alt ayırmasını desteklemiyor.")
+    if options.split_other and not preset.supports_other_split:
+        raise HTTPException(
+            422, f"'{preset.label}' ön ayarı diğer enstrümanların ayrılmasını desteklemiyor."
+        )
     return options
 
 

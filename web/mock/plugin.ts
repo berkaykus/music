@@ -35,12 +35,17 @@ const LABELS: Record<string, [string, string]> = {
   crash: ["Crash", "#2dd4bf"],
   lead_vocals: ["Ana vokal", "#f472b6"],
   backing_vocals: ["Geri vokal", "#a78bfa"],
+  wind: ["Üflemeliler", "#22d3ee"],
+  keys: ["Klavye / synth", "#c084fc"],
+  other_rest: ["Diğer (kalan)", "#7c8ba1"],
+  sax: ["Saksafon", "#f59e0b"],
+  wind_rest: ["Üflemeliler (kalan)", "#5fa8b8"],
 };
 
 const PRESETS: Preset[] = [
-  { id: "fast", label: "Hızlı", description: "Tek geçiş. Taslak dinleme ve hızlı deneme için.", stems: MAIN, models: ["htdemucs_6s.yaml"], supports_drum_split: false, supports_vocal_split: false, relative_speed: 0.6 },
-  { id: "balanced", label: "Dengeli", description: "Altı kanalı tek geçişte, yüksek ayrım kalitesiyle çıkarır.", stems: MAIN, models: ["BS-Roformer-SW.ckpt"], supports_drum_split: true, supports_vocal_split: true, relative_speed: 3 },
-  { id: "studio", label: "Stüdyo", description: "Önce vokali ayrı bir modelle çıkarır, sonra kalan enstrümanları ayırır.", stems: MAIN, models: ["vocals.ckpt", "BS-Roformer-SW.ckpt"], supports_drum_split: true, supports_vocal_split: true, relative_speed: 5.5 },
+  { id: "fast", label: "Hızlı", description: "Tek geçiş. Taslak dinleme ve hızlı deneme için.", stems: MAIN, models: ["htdemucs_6s.yaml"], supports_drum_split: false, supports_vocal_split: false, supports_other_split: false, relative_speed: 0.6 },
+  { id: "balanced", label: "Dengeli", description: "Altı kanalı tek geçişte, yüksek ayrım kalitesiyle çıkarır.", stems: MAIN, models: ["BS-Roformer-SW.ckpt"], supports_drum_split: true, supports_vocal_split: true, supports_other_split: true, relative_speed: 3 },
+  { id: "studio", label: "Stüdyo", description: "Önce vokali ayrı bir modelle çıkarır, sonra kalan enstrümanları ayırır.", stems: MAIN, models: ["vocals.ckpt", "BS-Roformer-SW.ckpt"], supports_drum_split: true, supports_vocal_split: true, supports_other_split: true, relative_speed: 5.5 },
 ];
 
 const STAGES: [stage: string, message: string, weight: number][] = [
@@ -48,8 +53,13 @@ const STAGES: [stage: string, message: string, weight: number][] = [
   ["separate", "Enstrümanlar ayrılıyor…", 0.6],
   ["split_drums", "Davul parçaları ayrılıyor…", 0.12],
   ["split_vocals", "Vokal, ana ve geri vokal olarak ayrılıyor…", 0.12],
+  ["split_other", "Diğer enstrümanlar ayrılıyor…", 0.12],
   ["finalize", "Kanallar yazılıyor…", 0.08],
 ];
+
+/** Splitting stage → the stem it divides. */
+const SPLITS = { split_drums: "drums", split_vocals: "vocals", split_other: "other" } as const;
+const splits = (options: JobOptions, stage: string) => options.auto_split || options[stage as keyof typeof SPLITS];
 
 const CANCELLING = "İptal ediliyor…";
 const system: System = {
@@ -150,10 +160,10 @@ function stem(name: string, parent: string | null): Stem {
 }
 
 function finish(job: Job, elapsed: number) {
-  const stems = MAIN.flatMap((name) => {
-    const split = (name === "drums" && job.options.split_drums) || (name === "vocals" && job.options.split_vocals);
-    return [stem(name, null), ...(split ? CHILDREN[name]!.map((child) => stem(child, name)) : [])];
-  });
+  const parts = (name: string): Stem[] => (CHILDREN[name] ?? []).flatMap((child) => [stem(child, name), ...parts(child)]);
+  const divided = Object.entries(SPLITS).filter(([stage]) => splits(job.options, stage)).map(([, name]) => name as string);
+  // Like the engine: main stems first, parts after them.
+  const stems = [...MAIN.map((name) => stem(name, null)), ...MAIN.filter((name) => divided.includes(name)).flatMap(parts)];
   Object.assign(job, {
     status: "done", progress: 1, stage: "finalize", message: "Tamamlandı", stems,
     finished_at: new Date().toISOString(),
@@ -185,7 +195,7 @@ function queueChanged() {
 async function run(job: Job) {
   running = job.id;
   Object.assign(job, { status: "running", queue_position: 0, started_at: new Date().toISOString() });
-  const stages = STAGES.filter(([s]) => !s.startsWith("split_") || job.options[s as "split_drums" | "split_vocals"]);
+  const stages = STAGES.filter(([s]) => !s.startsWith("split_") || splits(job.options, s));
   const total = stages.reduce((a, s) => a + s[2], 0);
   const started = Date.now();
   while (job.status === "running") {
@@ -229,14 +239,15 @@ function create(filename: string, options: JobOptions, created = new Date()): Jo
 
 function seed() {
   const day = 86400_000;
-  const split = { preset: "studio", split_drums: true, split_vocals: true };
+  const whole = { auto_split: false, split_drums: false, split_vocals: false, split_other: false };
+  const split = { ...whole, preset: "studio", auto_split: true };
   const a = create("Gece Yolculuğu (demo).wav", split, new Date(Date.now() - 2 * day));
   finish(a, 812);
-  const b = create("prova_kaydi_03.m4a", { preset: "balanced", split_drums: false, split_vocals: false }, new Date(Date.now() - day));
+  const b = create("prova_kaydi_03.m4a", { ...whole, preset: "balanced" }, new Date(Date.now() - day));
   finish(b, 331);
   BROKEN.add(`${b.id}/guitar`);
   b.result!.warnings.push("Gitar kanalının önizlemesi hazırlanamadı; kanal dışa aktarılabilir.");
-  const c = create("canli-kayit.flac", { preset: "studio", split_drums: false, split_vocals: false }, new Date(Date.now() - day / 2));
+  const c = create("canli-kayit.flac", { ...whole, preset: "studio" }, new Date(Date.now() - day / 2));
   Object.assign(c, { status: "error", progress: 0.31, error: "Sunucu yeniden başlatıldı, iş yarıda kaldı.", finished_at: c.created_at });
 }
 
@@ -366,6 +377,10 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
     const body = JSON.parse((await readBody(req)).toString()) as ExportRequest & { folder?: string };
     const written = folders.get(body.folder ?? "");
     if (toFolder && !written) return json(res, 403, { detail: "Bu klasör bu oturumda seçilmedi. Klasörü yeniden seçin." });
+    const parentOf = (name: string) => job.stems.find((s) => s.name === name)?.parent;
+    for (const name of body.layout === "separate" ? [] : body.stems)
+      for (let up = parentOf(name); up; up = parentOf(up))
+        if (body.stems.includes(up)) return json(res, 422, { detail: `${LABELS[name]![0]}, ${LABELS[up]![0]} kanalının parçasıdır; ikisi aynı dosyaya birlikte konursa ses iki kez girer. Birini seçimden çıkarın.` });
     const known = body.stems.every((name) => job.stems.some((s) => s.name === name));
     if (!known) return json(res, 422, { detail: "Bilinmeyen kanal." });
     if (body.layout === "multichannel" && !["wav", "flac"].includes(body.format))

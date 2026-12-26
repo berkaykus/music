@@ -134,7 +134,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--ink); width: 1
 .preset-text { display: grid; flex: 1; min-width: 0; }
 .preset-text span, .preset-cost { color: var(--dim); }
 .preset-cost { font-size: 0.93rem; text-align: right; flex: 0 1 auto; }
-.splits { display: grid; gap: 12px; }
+.split-parts { display: grid; gap: 12px; padding: 16px 14px 0 45px; }
 .submit-row { display: flex; align-items: center; gap: 18px; min-height: 46px; }
 .upload-state { flex: 1; display: grid; gap: 8px; }
 
@@ -167,7 +167,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--ink); width: 1
 .actions { display: flex; flex-wrap: wrap; gap: 12px; }
 
 /* ---- mixer ---- */
-.mixer { --strip: 326px; flex: 1; display: flex; flex-direction: column; }
+.mixer { --strip: 326px; --step: 22px; flex: 1; display: flex; flex-direction: column; }
 .mixer-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 22px; padding: 16px var(--gutter); }
 .mixer-head h1 { font-size: 1.4rem; }
 .mixer-meta { display: flex; flex-wrap: wrap; gap: 0 16px; color: var(--dim); font-variant-numeric: tabular-nums; }
@@ -186,8 +186,8 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--ink); width: 1
 .ruler::before { content: ""; position: absolute; z-index: 1; bottom: 0; left: calc(var(--pos) * 100%); border: 6px solid transparent; border-top: 8px solid var(--ink); border-bottom: 0; transform: translateX(-50%); pointer-events: none; }
 
 .track { border-bottom: 1px solid var(--line); }
-.strip { display: grid; align-content: center; gap: 6px; padding: 8px 14px 8px var(--gutter); background: var(--panel); box-shadow: inset 5px 0 0 var(--stem); }
-.track[data-child] .strip { padding-left: calc(var(--gutter) + 22px); box-shadow: inset 5px 0 0 var(--bg), inset 27px 0 0 var(--bg), inset 31px 0 0 var(--stem); }
+.strip { display: grid; align-content: center; gap: 6px; padding: 8px 14px 8px var(--gutter); background: var(--panel); box-shadow: inset 5px 0 0 var(--bar, var(--stem)); }
+.track[data-child] .strip { --indent: calc(var(--depth) * var(--step)); padding-left: calc(var(--gutter) + var(--indent)); box-shadow: inset calc(5px + var(--indent)) 0 0 var(--bg), inset calc(9px + var(--indent)) 0 0 var(--bar, var(--stem)); }
 .track.original { --stem: var(--ink); }
 .track.original .strip-head .meter { height: 24px; }
 .track.original .lane { min-height: 48px; }
@@ -224,7 +224,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--ink); width: 1
 .track[data-silent] .lane { min-height: 48px; }
 .meter[data-off] { visibility: hidden; }
 .track[data-silent] .strip-head strong { color: var(--dim); font-weight: 500; }
-.track[data-silent] .strip { box-shadow: inset 5px 0 0 color-mix(in srgb, var(--stem) 35%, var(--bg)); }
+.track[data-silent] .strip { --bar: color-mix(in srgb, var(--stem) 35%, var(--bg)); }
 
 .dock { position: sticky; bottom: 0; z-index: 4; }
 .transport {
@@ -265,7 +265,6 @@ dialog.export { width: min(100% - 24px, 820px); padding-bottom: 0; }
 .export-stems .check { align-items: center; padding: 4px 0; }
 .export-stems .check input { margin: 0; }
 .export-stems .check small { margin-left: auto; }
-.export-stems [data-child] { padding-left: 26px; }
 .export-stems [data-off] { opacity: 0.6; }
 .export-stems :not(:has(input)) > .check { cursor: default; }
 .swatch { flex: none; width: 4px; height: 18px; border-radius: 1px; }
@@ -319,7 +318,7 @@ dialog.settings { width: min(100% - 24px, 680px); padding-bottom: 0; }
 @media (max-width: 960px) {
   .home { grid-template-columns: minmax(0, 1fr); gap: 44px; }
   .notice-line { margin-bottom: -16px; }
-  .mixer { --strip: 280px; }
+  .mixer { --strip: 300px; --step: 14px; }
   .transport { gap: 10px 18px; }
   .master { width: 230px; }
 }

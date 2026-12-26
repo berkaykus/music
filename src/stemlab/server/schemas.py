@@ -27,6 +27,17 @@ STEM_LABELS: dict[str, str] = {
     "crash": "Crash",
     "lead_vocals": "Ana vokal",
     "backing_vocals": "Geri vokal",
+    "cymbals": "Ziller",
+    "wind": "Üflemeliler",
+    "strings": "Yaylılar",
+    "organ": "Org",
+    "keys": "Klavye / synth",
+    "other_rest": "Diğer (kalan)",
+    "acoustic_guitar": "Akustik gitar",
+    "electric_guitar": "Elektro gitar",
+    "sax": "Saksafon",
+    "brass": "Bakır üflemeliler",
+    "wind_rest": "Üflemeliler (kalan)",
 }
 
 # Koyu zeminde okunan, birbirinden ayırt edilebilen sabit renkler.
@@ -45,6 +56,17 @@ STEM_COLORS: dict[str, str] = {
     "crash": "#2dd4bf",
     "lead_vocals": "#f472b6",
     "backing_vocals": "#a78bfa",
+    "cymbals": "#bef264",
+    "wind": "#22d3ee",
+    "strings": "#fb7185",
+    "organ": "#818cf8",
+    "keys": "#c084fc",
+    "other_rest": "#7c8ba1",
+    "acoustic_guitar": "#86efac",
+    "electric_guitar": "#10b981",
+    "sax": "#f59e0b",
+    "brass": "#fef08a",
+    "wind_rest": "#5fa8b8",
 }
 FALLBACK_COLOR = "#cbd5e1"
 
@@ -67,6 +89,21 @@ class JobOptions(BaseModel):
     preset: str = "balanced"
     split_drums: bool = False
     split_vocals: bool = False
+    split_other: bool = False
+    # Bu alan eklenmeden önce kaydedilmiş işler otomatik bölünmemişti; yeni işlerin
+    # varsayılanını ``for_new_job`` belirler.
+    auto_split: bool = False
+
+    @classmethod
+    def for_new_job(cls, raw: str | None) -> JobOptions:
+        """İstemcinin gönderdiği seçenekler. Bölmeyle ilgili hiçbir alan yoksa bölme
+        otomatiktir; yalnızca ``split_*`` gönderen istemcinin seçimi olduğu gibi uygulanır."""
+        options = cls.model_validate_json(raw) if raw else cls()
+        if options.model_fields_set.isdisjoint(
+            {"auto_split", "split_drums", "split_vocals", "split_other"}
+        ):
+            options.auto_split = True
+        return options
 
 
 class SourceOut(BaseModel):
@@ -134,6 +171,7 @@ class PresetOut(BaseModel):
     models: list[str]
     supports_drum_split: bool
     supports_vocal_split: bool
+    supports_other_split: bool = False
     relative_speed: float
 
 

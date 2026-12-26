@@ -7,6 +7,7 @@ import { Icon } from "../components/ui";
 import { clock, errorText, percent } from "../lib/format";
 import { isActive, useJob, useNow, useTitle } from "../lib/hooks";
 import { Link, navigate } from "../lib/router";
+import { jobStages } from "../lib/stages";
 import { t } from "../strings";
 
 const BackLink = () => (
@@ -50,13 +51,7 @@ function Progress({ job, offline, onChange }: { job: Job; offline: boolean; onCh
   const queued = job.status === "queued";
   // There is no stage for the first-use model download; the engine's message is the only sign of it.
   const downloading = !queued && /^Model indiriliyor/i.test(job.message);
-  const stages = ["decode", "separate", "split_drums", "split_vocals", "finalize"].filter(
-    (s) => !s.startsWith("split_") || s === job.stage || job.options[s as "split_drums" | "split_vocals"],
-  );
-  // With extra splits the engine reports "finalize" twice: once after writing the main stems, before
-  // the splits, and once at the end. Only the last 3 % is the real end, so steps never run backwards.
-  const early = job.stage === "finalize" && stages.length > 3 && job.progress < 0.97;
-  const reached = stages.indexOf(early ? "separate" : job.stage);
+  const { stages, reached } = jobStages(job);
 
   async function cancel() {
     setCancelling(true);

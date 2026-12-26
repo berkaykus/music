@@ -98,7 +98,7 @@ export function render(name: string, seconds: number): Float32Array {
           note(out, t0 + b * BEAT * 0.5, BEAT * 0.9, loud ? 0.22 : 0.13, (t) => saw(2 * Math.PI * f * t, 9) * Math.exp(-t * 5));
         }
         break;
-      case "other":
+      case "keys":
         if (loud || sparse)
           for (const n of [0, 7, 16])
             note(out, t0, BAR, 0.06, (t) => saw(2 * Math.PI * hz(root + 24 + n) * t * (1 + 0.0005 * n), 5) * Math.min(1, t * 2));
@@ -118,13 +118,28 @@ export function render(name: string, seconds: number): Float32Array {
         }
         break;
       }
+      case "sax":
+        if (s > 0.3)
+          for (const [b, n] of [[0.5, 19], [1.5, 24], [2, 21]] as const)
+            note(out, t0 + b * BEAT, BEAT * 0.9, 0.16, (t) => saw(2 * Math.PI * hz(root + n) * t, 8) * Math.min(1, t * 18));
+        break;
+      case "wind_rest":
+        if (loud)
+          for (const n of [12, 19]) note(out, t0 + 3 * BEAT, BEAT * 0.7, 0.1, (t) => saw(2 * Math.PI * hz(root + n) * t, 6) * Math.exp(-t * 3));
+        break;
+      case "other_rest":
+        if (bar % 4 === 0) note(out, t0, BAR, 0.03, (t) => Math.sin(2 * Math.PI * hz(root + 36) * t) * Math.exp(-t));
+        break;
       // "piano" stays silent on purpose: exercises the empty-stem state.
     }
   }
   return out;
 }
 
+/** "wind" is a part of "other" and has parts of its own. */
 export const CHILDREN: Record<string, string[]> = {
+  other: ["wind", "keys", "other_rest"],
+  wind: ["sax", "wind_rest"],
   drums: ["kick", "snare", "toms", "hihat", "ride", "crash"],
   vocals: ["lead_vocals", "backing_vocals"],
 };

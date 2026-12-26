@@ -3,8 +3,11 @@ export type JobStatus = "queued" | "running" | "done" | "error" | "cancelled";
 
 export interface JobOptions {
   preset: string;
+  /** The server splits every stem that is not empty; the three flags below are then ignored. */
+  auto_split: boolean;
   split_drums: boolean;
   split_vocals: boolean;
+  split_other: boolean;
 }
 
 export interface Stem {
@@ -61,6 +64,7 @@ export interface Preset {
   models: string[];
   supports_drum_split: boolean;
   supports_vocal_split: boolean;
+  supports_other_split: boolean;
   /** Rough processing time divided by song length, on a CPU. */
   relative_speed: number;
 }

@@ -395,6 +395,8 @@ class JobManager:
                 preset=options.preset,
                 split_drums=options.split_drums,
                 split_vocals=options.split_vocals,
+                split_other=options.split_other,
+                auto_split=options.auto_split,
             ),
             progress=on_progress,
             cancel=entry.cancel,
