@@ -66,8 +66,8 @@ class PresetInfo:
     models: tuple[str, ...]  # kullanılan model dosya adları
     supports_drum_split: bool
     supports_vocal_split: bool
-    supports_other_split: bool = False
     relative_speed: float  # CPU'da kabaca "işlem süresi / şarkı süresi"
+    supports_other_split: bool = False
 
 
 @dataclass
@@ -75,11 +75,11 @@ class SeparationOptions:
     preset: str = "balanced"  # PresetId
     split_drums: bool = False  # davulu kick/snare/toms/hihat/ride/crash olarak da ayır
     split_vocals: bool = False  # vokali ana vokal / geri vokal olarak da ayır
+    device: str = "auto"  # "auto" | "cpu" | "cuda" | "mps"
     split_other: bool = False  # "diğer" kanalından üflemeli, yaylı, org, klavye çıkar
     # True ise üç ``split_*`` seçeneği yok sayılır: ana ayırmadan sonra dolu çıkan her üst
     # kanal kendiliğinden bölünür, boş kanal için ek model geçişi yapılmaz.
     auto_split: bool = False
-    device: str = "auto"  # "auto" | "cpu" | "cuda" | "mps"
 
 
 @dataclass(frozen=True)
