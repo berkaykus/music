@@ -1,0 +1,89 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "claude/**"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  PYTHONIOENCODING: utf-8
+
+jobs:
+  linux:
+    name: Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+      - name: ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Python ortamı
+        run: uv sync --locked --python 3.12 --extra cpu --extra dev
+      - name: Kod denetimi (ruff)
+        run: uv run --no-sync python scripts/ci_run.py "ruff" -- uv run --no-sync ruff check src tests scripts
+      - name: Testler
+        run: uv run --no-sync python scripts/ci_run.py "pytest (Linux)" -- uv run --no-sync pytest -q
+      - name: Sunucu duman sınaması (test motoru)
+        env:
+          STEMLAB_BACKEND: fake
+        run: uv run --no-sync python scripts/ci_run.py "sunucu (Linux, test motoru)" -- uv run --no-sync python scripts/smoke_server.py
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Web arayüzü
+        working-directory: web
+        run: |
+          npm ci
+          npm test
+          npm run build
+
+  windows:
+    name: Windows
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: powershell
+    env:
+      STEMLAB_HOME: ${{ github.workspace }}\.stemlab-home
+    steps:
+      - uses: actions/checkout@v5
+      - name: Kurulum betiği (kullanıcının çalıştırdığı ile aynı)
+        run: .\windows\install.ps1 -Device cpu -NoShortcut -Dev
+      - name: Testler
+        run: .\.venv\Scripts\python.exe scripts\ci_run.py "pytest (Windows)" -- .\.venv\Scripts\python.exe -m pytest -q
+      - name: Sunucu duman sınaması (test motoru)
+        env:
+          STEMLAB_BACKEND: fake
+        run: .\.venv\Scripts\python.exe scripts\ci_run.py "sunucu (Windows, test motoru)" -- .\.venv\Scripts\python.exe scripts\smoke_server.py
+      - name: Sunucu duman sınaması (gerçek model, Hızlı ön ayar)
+        run: .\.venv\Scripts\python.exe scripts\ci_run.py "sunucu (Windows, gerçek model)" -- .\.venv\Scripts\python.exe scripts\smoke_server.py --preset fast --seconds 10
+      - name: Masaüstü penceresi öz sınaması
+        env:
+          STEMLAB_BACKEND: fake
+        run: .\.venv\Scripts\python.exe scripts\ci_run.py "masaüstü penceresi (Windows)" -- .\.venv\Scripts\python.exe -m stemlab.desktop --self-test
+
+  windows-gpu-install:
+    name: Windows (CUDA paketi kurulumu)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: powershell
+    env:
+      STEMLAB_HOME: ${{ github.workspace }}\.stemlab-home
+    steps:
+      - uses: actions/checkout@v5
+      - name: Kurulum betiği (CUDA sürümü)
+        run: .\windows\install.ps1 -Device gpu -NoShortcut -Dev
+      - name: Ekran kartı yokken işlemciye düşme (test motoru dışı yol)
+        run: .\.venv\Scripts\python.exe scripts\ci_run.py "CUDA paketi, GPU yok (Windows)" -- .\.venv\Scripts\python.exe scripts\smoke_server.py --preset fast --seconds 10

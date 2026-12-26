@@ -1,0 +1,325 @@
+"""FastAPI uygulaması. Uç noktalar docs/ARCHITECTURE.md içindeki tanımı izler.
+
+Engelleyici işler ``def`` uç noktalarda (Starlette iş parçacığı havuzu) ya da
+``run_in_threadpool`` ile yapılır; olay döngüsünde motor çağrısı yoktur.
+"""
+
+from __future__ import annotations
+
+import errno
+import logging
+import os
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Annotated
+
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi.concurrency import run_in_threadpool
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from pydantic import ValidationError
+
+from stemlab import __version__, paths
+from stemlab.types import Engine, ExportFormat
+
+from .exports import run_export
+from .jobs import JobEntry, JobManager, MissingFileError
+from .previews import SOURCE_PREVIEW
+from .schemas import (
+    BitDepthIn,
+    ExportRequest,
+    HealthOut,
+    Job,
+    JobOptions,
+    PeaksOut,
+    PresetOut,
+)
+from .storage import Storage
+from .uploads import receive_upload
+from .web import build_web_router, web_dist_dir
+
+log = logging.getLogger("stemlab.server")
+
+PING_SECONDS = 15.0
+DELETE_WAIT_SECONDS = 30.0
+
+_UPLOAD_SCHEMA = {
+    "requestBody": {
+        "required": True,
+        "content": {
+            "multipart/form-data": {
+                "schema": {
+                    "type": "object",
+                    "required": ["file"],
+                    "properties": {
+                        "file": {"type": "string", "format": "binary"},
+                        "options": {
+                            "type": "string",
+                            "description": 'JSON: {"preset","split_drums","split_vocals"}',
+                        },
+                    },
+                }
+            }
+        },
+    }
+}
+
+
+# Uç nokta bağımlılıkları modül düzeyindedir: ertelenmiş tip açıklamaları
+# (``from __future__ import annotations``) yerel adları çözemez.
+async def _get_entry(job_id: str, request: Request) -> JobEntry:
+    entry = request.app.state.jobs.get(job_id)
+    if entry is None:
+        raise HTTPException(404, "İş bulunamadı.")
+    return entry
+
+
+async def _get_done_job(entry: Entry, request: Request) -> Job:
+    job = request.app.state.jobs.snapshot(entry)
+    if job.status != "done":
+        raise HTTPException(409, "Bu iş henüz tamamlanmadı ya da kanalları yok.")
+    return job
+
+
+async def _get_stem(name: str, job: DoneJob) -> str:
+    if name not in {s.name for s in job.stems}:
+        raise HTTPException(404, "Bu işte böyle bir kanal yok.")
+    return name
+
+
+Entry = Annotated[JobEntry, Depends(_get_entry)]
+DoneJob = Annotated[Job, Depends(_get_done_job)]
+StemName = Annotated[str, Depends(_get_stem)]
+Points = Annotated[int, Query(ge=1, le=20000)]
+
+
+def create_app(engine: Engine | None = None, data_dir: Path | None = None) -> FastAPI:
+    """Uygulamayı kurar. İş kuyruğu lifespan ile başlar (testte ``with TestClient(app)``)."""
+    if engine is None:
+        from stemlab.engine import get_engine
+
+        engine = get_engine()
+    storage = Storage(Path(data_dir) if data_dir else paths.data_dir())
+    manager = JobManager(engine, storage)
+    max_upload = int(float(os.environ.get("STEMLAB_MAX_UPLOAD_MB") or 1024) * 1024 * 1024)
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        await run_in_threadpool(manager.start)
+        try:
+            yield
+        finally:
+            await run_in_threadpool(manager.stop)
+
+    app = FastAPI(
+        title="stemlab",
+        version=__version__,
+        lifespan=lifespan,
+        docs_url="/api/docs",
+        redoc_url=None,
+        openapi_url="/api/openapi.json",
+    )
+    app.state.jobs = manager
+    if os.environ.get("STEMLAB_DEV_CORS") == "1":
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=["*"],
+            allow_methods=["*"],
+            allow_headers=["*"],
+            expose_headers=["Content-Disposition", "Content-Range", "Accept-Ranges"],
+        )
+    _add_error_handlers(app)
+
+    def preview(job: Job, name: str) -> FileResponse:
+        path = storage.preview_path(job.id, name)
+        if not path.is_file():
+            raise HTTPException(404, "Dinleme önizlemesi bulunamadı.")
+        return FileResponse(
+            path, media_type="audio/mpeg", headers={"Cache-Control": "private, max-age=3600"}
+        )
+
+    def export_files(job: Job, body: ExportRequest) -> FileResponse:
+        try:
+            return run_export(engine, storage, job, body)
+        except HTTPException:
+            if manager.get(job.id) is None:  # aktarım sürerken iş silindi
+                raise HTTPException(404, "İş bulunamadı.") from None
+            raise
+
+    # -- genel --------------------------------------------------------------------
+    @app.get("/api/health")
+    def health() -> HealthOut:
+        info = engine.device_info()
+        return HealthOut(
+            version=__version__,
+            device=info.get("device", ""),
+            device_name=info.get("name", ""),
+            backend=info.get("backend", ""),
+        )
+
+    @app.get("/api/presets")
+    def presets() -> list[PresetOut]:
+        return [PresetOut.model_validate(p, from_attributes=True) for p in engine.list_presets()]
+
+    # -- işler ----------------------------------------------------------------------
+    @app.post("/api/jobs", status_code=201, openapi_extra=_UPLOAD_SCHEMA)
+    async def create_job(request: Request) -> Job:
+        staging = await run_in_threadpool(storage.new_tmp, "upload")
+        try:
+            upload = await receive_upload(request, staging, max_upload)
+
+            def accept() -> Job:
+                options = _parse_options(engine, upload.options)
+                info = _probe(engine, upload.path)
+                return manager.submit(upload.path, upload.filename, info, options)
+
+            return await run_in_threadpool(accept)
+        finally:
+            storage.janitor.discard(staging)  # başarıda klasör zaten taşınmıştır
+
+    @app.get("/api/jobs")
+    def list_jobs() -> list[Job]:
+        return manager.list()
+
+    @app.get("/api/jobs/{job_id}")
+    def get_job(entry: Entry) -> Job:
+        return manager.snapshot(entry)
+
+    @app.delete("/api/jobs/{job_id}", status_code=204)
+    def delete_job(entry: Entry) -> Response:
+        if not manager.delete(entry, DELETE_WAIT_SECONDS):
+            raise HTTPException(404, "İş bulunamadı.")
+        return Response(status_code=204)
+
+    @app.post("/api/jobs/{job_id}/cancel")
+    def cancel_job(entry: Entry) -> Job:
+        return manager.cancel(entry)
+
+    @app.get("/api/jobs/{job_id}/events")
+    async def job_events(entry: Entry) -> StreamingResponse:
+        async def stream() -> AsyncIterator[str]:
+            async for job in manager.events(entry, PING_SECONDS):
+                if job is None:
+                    yield ": ping\n\n"
+                else:
+                    yield f"event: job\ndata: {job.model_dump_json()}\n\n"
+
+        return StreamingResponse(
+            stream(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    # -- ses ------------------------------------------------------------------------
+    @app.get("/api/jobs/{job_id}/source/audio")
+    def source_audio(job: DoneJob) -> FileResponse:
+        return preview(job, SOURCE_PREVIEW)
+
+    @app.get("/api/jobs/{job_id}/stems/{name}/audio")
+    def stem_audio(job: DoneJob, name: StemName) -> FileResponse:
+        return preview(job, name)
+
+    @app.get("/api/jobs/{job_id}/source/peaks")
+    def source_peaks(entry: Entry, _: DoneJob, points: Points = 1200) -> PeaksOut:
+        return PeaksOut(points=points, peaks=manager.peaks(entry, SOURCE_PREVIEW, points))
+
+    @app.get("/api/jobs/{job_id}/stems/{name}/peaks")
+    def stem_peaks(entry: Entry, name: StemName, points: Points = 1200) -> PeaksOut:
+        return PeaksOut(points=points, peaks=manager.peaks(entry, name, points))
+
+    @app.get("/api/jobs/{job_id}/stems/{name}/download", response_class=FileResponse)
+    def download_stem(
+        job: DoneJob,
+        name: StemName,
+        format: ExportFormat = "wav",
+        bit_depth: BitDepthIn = "24",
+        sample_rate: Annotated[int | None, Query()] = None,
+        bitrate_kbps: Annotated[int, Query(ge=32, le=512)] = 320,
+    ) -> FileResponse:
+        try:
+            body = ExportRequest(
+                stems=[name],
+                format=format,
+                bit_depth=bit_depth,
+                sample_rate=sample_rate,  # type: ignore[arg-type]
+                bitrate_kbps=bitrate_kbps,
+            )
+        except ValidationError as exc:
+            raise RequestValidationError(exc.errors()) from exc
+        return export_files(job, body)
+
+    @app.post("/api/jobs/{job_id}/export", response_class=FileResponse)
+    def export_job(job: DoneJob, body: ExportRequest) -> FileResponse:
+        return export_files(job, body)
+
+    # -- bilinmeyen /api yolları ve web arayüzü (en sonda) -----------------------------
+    @app.api_route(
+        "/api{rest:path}",
+        methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"],
+        include_in_schema=False,
+    )
+    async def unknown_api(rest: str) -> None:
+        raise HTTPException(404, "Böyle bir API yolu yok.")
+
+    app.include_router(build_web_router(web_dist_dir()))
+    return app
+
+
+def _parse_options(engine: Engine, raw: str | None) -> JobOptions:
+    try:
+        options = JobOptions.model_validate_json(raw) if raw else JobOptions()
+    except ValidationError as exc:
+        raise HTTPException(422, "'options' alanı geçerli bir JSON nesnesi değil.") from exc
+    preset = next((p for p in engine.list_presets() if p.id == options.preset), None)
+    if preset is None:
+        raise HTTPException(422, f"Bilinmeyen ön ayar: {options.preset}")
+    if options.split_drums and not preset.supports_drum_split:
+        raise HTTPException(422, f"'{preset.label}' ön ayarı davul alt ayırmasını desteklemiyor.")
+    if options.split_vocals and not preset.supports_vocal_split:
+        raise HTTPException(422, f"'{preset.label}' ön ayarı vokal alt ayırmasını desteklemiyor.")
+    return options
+
+
+def _probe(engine: Engine, path: Path):
+    try:
+        info = engine.probe(path)
+    except FileNotFoundError:  # yüklenen dosya yerinde; eksik olan ffprobe'dur
+        log.exception("ffprobe çalıştırılamadı")
+        raise HTTPException(500, "Sunucuda ffmpeg/ffprobe bulunamadı.") from None
+    except Exception as exc:
+        log.info("Yüklenen dosya okunamadı: %s", exc)
+        raise HTTPException(
+            400, "Dosya okunamadı. Geçerli bir ses dosyası (MP3, WAV, FLAC, M4A…) yükleyin."
+        ) from exc
+    if info.channels < 1 or info.sample_rate < 1 or not info.duration > 0:
+        raise HTTPException(400, "Dosyada çözülebilir ses bulunamadı.")
+    return info
+
+
+def _add_error_handlers(app: FastAPI) -> None:
+    @app.exception_handler(MissingFileError)
+    async def missing_file(_: Request, exc: MissingFileError) -> JSONResponse:
+        return JSONResponse({"detail": "Ses dosyası diskte bulunamadı."}, status_code=404)
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(_: Request, exc: RequestValidationError) -> JSONResponse:
+        fields = dict.fromkeys(
+            ".".join(str(p) for p in e["loc"] if p not in ("body", "query", "path"))
+            for e in exc.errors()
+        )
+        names = ", ".join(f for f in fields if f)
+        detail = f"Geçersiz değer: {names}" if names else "İstek gövdesi geçersiz."
+        return JSONResponse({"detail": detail}, status_code=422)
+
+    @app.exception_handler(OSError)
+    async def disk_error(_: Request, exc: OSError) -> JSONResponse:
+        log.error("Dosya sistemi hatası", exc_info=exc)
+        if exc.errno == errno.ENOSPC:
+            return JSONResponse({"detail": "Sunucunun diskinde yer kalmadı."}, status_code=507)
+        return JSONResponse({"detail": "Dosya işlemi başarısız oldu."}, status_code=500)
+
+    @app.exception_handler(Exception)
+    async def unexpected(_: Request, exc: Exception) -> JSONResponse:
+        return JSONResponse({"detail": "Beklenmeyen bir sunucu hatası oluştu."}, status_code=500)

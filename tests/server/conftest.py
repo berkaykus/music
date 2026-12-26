@@ -1,0 +1,52 @@
+from __future__ import annotations
+
+import socket
+import sys
+import threading
+from pathlib import Path
+
+import pytest
+import uvicorn
+from fastapi.testclient import TestClient
+
+sys.path.insert(0, str(Path(__file__).parent))
+
+from server_helpers import wait_for
+from stub_engine import StubEngine
+
+from stemlab.server.app import create_app
+
+
+@pytest.fixture
+def engine() -> StubEngine:
+    return StubEngine()
+
+
+@pytest.fixture
+def data_dir(tmp_path, monkeypatch) -> Path:
+    monkeypatch.setenv("STEMLAB_WEB_DIST", str(tmp_path / "no-dist"))
+    return tmp_path / "data"
+
+
+@pytest.fixture
+def client(engine, data_dir):
+    with TestClient(create_app(engine, data_dir)) as c:
+        yield c
+
+
+@pytest.fixture
+def live_url(engine, data_dir):
+    """Gerçek uvicorn: TestClient yanıtları biriktirdiği için akış testleri burada yapılır."""
+    config = uvicorn.Config(
+        create_app(engine, data_dir), log_level="warning", timeout_graceful_shutdown=2
+    )
+    server = uvicorn.Server(config)
+    sock = socket.create_server(("127.0.0.1", 0))
+    thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+    thread.start()
+    wait_for(lambda: server.started)
+    yield f"http://127.0.0.1:{sock.getsockname()[1]}"
+    server.should_exit = True
+    thread.join(60)
+    sock.close()
+    assert not thread.is_alive()

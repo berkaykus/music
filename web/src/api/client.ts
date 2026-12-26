@@ -1,0 +1,111 @@
+import type { ExportRequest, Health, Job, JobOptions, Preset } from "./types";
+
+const BASE = "/api";
+
+/** Server answered with an error; `message` is its `detail` text when there is one. */
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    readonly detail: string | null,
+  ) {
+    super(detail ?? `HTTP ${status}`);
+  }
+}
+
+/** `detail` is a string per the contract; FastAPI validation errors send a list instead. */
+function detailOf(body: unknown): string | null {
+  const detail = (body as { detail?: unknown } | null)?.detail;
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail)) return detail.map((d) => (d as { msg?: string }).msg ?? "").filter(Boolean).join("; ") || null;
+  return null;
+}
+
+async function request(path: string, init?: RequestInit): Promise<Response> {
+  const res = await fetch(BASE + path, init);
+  if (!res.ok) throw new ApiError(res.status, detailOf(await res.json().catch(() => null)));
+  return res;
+}
+
+const get = async <T>(path: string, signal?: AbortSignal) => (await request(path, { signal })).json() as Promise<T>;
+
+const jobPath = (id: string) => `/jobs/${encodeURIComponent(id)}`;
+const stemPath = (id: string, stem: string) => `${jobPath(id)}/stems/${encodeURIComponent(stem)}`;
+
+export const api = {
+  health: () => get<Health>("/health"),
+  presets: () => get<Preset[]>("/presets"),
+  jobs: () => get<Job[]>("/jobs"),
+  job: (id: string) => get<Job>(jobPath(id)),
+  cancel: async (id: string) => (await request(`${jobPath(id)}/cancel`, { method: "POST" })).json() as Promise<Job>,
+  remove: async (id: string) => void (await request(jobPath(id), { method: "DELETE" })),
+  peaks: async (id: string, stem: string, points: number) =>
+    (await get<{ peaks: number[] }>(`${stemPath(id, stem)}/peaks?points=${points}`)).peaks,
+  eventsUrl: (id: string) => `${BASE}${jobPath(id)}/events`,
+  sourceAudioUrl: (id: string) => `${BASE}${jobPath(id)}/source/audio`,
+  stemAudioUrl: (id: string, stem: string) => `${BASE}${stemPath(id, stem)}/audio`,
+  stemDownloadUrl: (id: string, stem: string) => `${BASE}${stemPath(id, stem)}/download?format=wav&bit_depth=24`,
+
+  /** XMLHttpRequest because fetch reports no upload progress. */
+  createJob(file: File, options: JobOptions, onProgress: (fraction: number) => void, signal: AbortSignal): Promise<Job> {
+    return new Promise((resolve, reject) => {
+      const form = new FormData();
+      form.append("options", JSON.stringify(options));
+      form.append("file", file);
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", `${BASE}/jobs`);
+      xhr.responseType = "json";
+      xhr.upload.onprogress = (e) => e.lengthComputable && onProgress(e.loaded / e.total);
+      xhr.onload = () =>
+        xhr.status === 201 || xhr.status === 200
+          ? resolve(xhr.response as Job)
+          : reject(new ApiError(xhr.status, detailOf(xhr.response)));
+      xhr.onerror = () => reject(new TypeError("network"));
+      xhr.onabort = () => reject(new DOMException("aborted", "AbortError"));
+      signal.addEventListener("abort", () => xhr.abort());
+      xhr.send(form);
+    });
+  },
+
+  /** Resolves once the whole file has arrived. `onBytes` starts firing when the server has prepared it. */
+  async exportJob(
+    id: string,
+    body: ExportRequest,
+    onBytes: (received: number, total: number | null) => void,
+    signal: AbortSignal,
+  ): Promise<{ blob: Blob; filename: string | null }> {
+    const res = await request(`${jobPath(id)}/export`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+      signal,
+    });
+    const total = Number(res.headers.get("content-length")) || null;
+    let received = 0;
+    onBytes(0, total);
+    // Counting on the way through lets the browser keep large bodies in blob storage, not on the JS heap.
+    const counted = res.body!.pipeThrough(
+      new TransformStream<Uint8Array<ArrayBuffer>, Uint8Array<ArrayBuffer>>({
+        transform(chunk, controller) {
+          received += chunk.byteLength;
+          onBytes(received, total);
+          controller.enqueue(chunk);
+        },
+      }),
+    );
+    const blob = await new Response(counted).blob();
+    return { blob, filename: filenameFrom(res.headers.get("content-disposition")) };
+  },
+};
+
+export function filenameFrom(disposition: string | null): string | null {
+  if (!disposition) return null;
+  const extended = /filename\*\s*=\s*UTF-8''([^;]+)/i.exec(disposition)?.[1];
+  if (extended) {
+    try {
+      return decodeURIComponent(extended.trim());
+    } catch {
+      // fall through to the plain parameter
+    }
+  }
+  return /filename\s*=\s*"?([^";]+)"?/i.exec(disposition)?.[1] ?? null;
+}

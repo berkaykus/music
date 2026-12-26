@@ -1,0 +1,163 @@
+"""HTTP API veri modelleri (docs/ARCHITECTURE.md, "Sunucu (HTTP API)")."""
+
+from __future__ import annotations
+
+import math
+from typing import Annotated, Any, Literal
+
+from pydantic import BaseModel, BeforeValidator, Field
+
+from stemlab.types import BitDepth, ExportFormat, ExportLayout
+
+JobStatus = Literal["queued", "running", "done", "error", "cancelled"]
+TERMINAL: frozenset[str] = frozenset({"done", "error", "cancelled"})
+
+STEM_LABELS: dict[str, str] = {
+    "vocals": "Vokal",
+    "drums": "Davul",
+    "bass": "Bas",
+    "guitar": "Gitar",
+    "piano": "Piyano / Klavye",
+    "other": "Diğer",
+    "kick": "Kick",
+    "snare": "Trampet",
+    "toms": "Tomlar",
+    "hihat": "Hi-hat",
+    "ride": "Ride",
+    "crash": "Crash",
+    "lead_vocals": "Ana vokal",
+    "backing_vocals": "Geri vokal",
+}
+
+# Koyu zeminde okunan, birbirinden ayırt edilebilen sabit renkler.
+STEM_COLORS: dict[str, str] = {
+    "vocals": "#e879f9",
+    "drums": "#fb923c",
+    "bass": "#60a5fa",
+    "guitar": "#4ade80",
+    "piano": "#facc15",
+    "other": "#94a3b8",
+    "kick": "#f87171",
+    "snare": "#fdba74",
+    "toms": "#d97706",
+    "hihat": "#fde68a",
+    "ride": "#a3e635",
+    "crash": "#2dd4bf",
+    "lead_vocals": "#f472b6",
+    "backing_vocals": "#a78bfa",
+}
+FALLBACK_COLOR = "#cbd5e1"
+
+
+def finite(value: float, limit: float = 300.0) -> float:
+    """JSON sonsuz ve NaN taşıyamaz; dB değerlerini sonlu aralığa çeker."""
+    value = float(value)
+    if math.isnan(value):
+        return -limit
+    return max(-limit, min(limit, value))
+
+
+class JobOptions(BaseModel):
+    preset: str = "studio"
+    split_drums: bool = False
+    split_vocals: bool = False
+
+
+class SourceOut(BaseModel):
+    duration: float
+    sample_rate: int
+    channels: int
+    codec: str
+    bit_depth: int | None = None
+
+
+class StemOut(BaseModel):
+    name: str
+    label: str
+    parent: str | None = None
+    peak: float
+    rms_db: float
+    silent: bool
+    color: str
+
+
+class ResultOut(BaseModel):
+    device: str
+    models: list[str]
+    elapsed_seconds: float
+    reconstruction_error_db: float
+    warnings: list[str] = Field(default_factory=list)
+
+
+class Job(BaseModel):
+    id: str
+    filename: str
+    title: str
+    status: JobStatus = "queued"
+    progress: float = 0.0
+    stage: str = "decode"
+    message: str = ""
+    queue_position: int = 0
+    created_at: str
+    started_at: str | None = None
+    finished_at: str | None = None
+    options: JobOptions
+    source: SourceOut
+    stems: list[StemOut] = Field(default_factory=list)
+    result: ResultOut | None = None
+    error: str | None = None
+
+
+class StoredJob(Job):
+    """Diskteki kayıt: API alanlarına ek olarak sunucunun iç alanları."""
+
+    source_file: str
+    created_ns: int
+
+    def public(self, queue_position: int = 0) -> Job:
+        data = self.model_dump(exclude={"source_file", "created_ns"})
+        data["queue_position"] = queue_position
+        return Job(**data)
+
+
+class PresetOut(BaseModel):
+    id: str
+    label: str
+    description: str
+    stems: list[str]
+    models: list[str]
+    supports_drum_split: bool
+    supports_vocal_split: bool
+    relative_speed: float
+
+
+class HealthOut(BaseModel):
+    status: Literal["ok"] = "ok"
+    version: str
+    device: str
+    device_name: str
+    backend: str
+
+
+class PeaksOut(BaseModel):
+    points: int
+    peaks: list[float]
+
+
+def _depth_to_str(value: Any) -> Any:
+    return str(value) if isinstance(value, int) and not isinstance(value, bool) else value
+
+
+BitDepthIn = Annotated[BitDepth, BeforeValidator(_depth_to_str)]
+SampleRate = Literal[44100, 48000, 88200, 96000]
+GainDb = Annotated[float, Field(ge=-120, le=24, allow_inf_nan=False)]
+
+
+class ExportRequest(BaseModel):
+    stems: list[str] | None = None
+    format: ExportFormat = "wav"
+    bit_depth: BitDepthIn = "24"
+    sample_rate: SampleRate | None = None
+    bitrate_kbps: int = Field(320, ge=32, le=512)
+    layout: ExportLayout = "separate"
+    gains_db: dict[str, GainDb] = Field(default_factory=dict)

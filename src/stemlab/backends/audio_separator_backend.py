@@ -1,0 +1,269 @@
+"""Gerçek modeller: ``audio-separator`` paketi modeli indirir ve kurar, çıkarımı biz sürdürürüz.
+
+Paketin dosya çıktısı kullanılmaz: varsayılan yolda giriş ve çıkış tepe normalizasyonundan
+geçer ve ara dosyalar 16 bit'e düşebilir. Burada yalnızca yüklenen PyTorch modeli alınır,
+parça döngüsü ``run_chunked`` ile kurulur; çıktı girişle aynı kazançta float32'dir.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import gc
+import logging
+import platform
+import tempfile
+import threading
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from .. import paths
+from ..models import MODELS
+from .base import FractionCallback, MessageCallback, check_cancel, run_chunked
+
+log = logging.getLogger(__name__)
+
+# Modellerin çıkış adı → stemlab kanal adı.
+_STEM_ALIASES = {"hh": "hihat", "drum": "drums", "tom": "toms", "keys": "piano"}
+
+
+@contextlib.contextmanager
+def _download_hook(
+    notify: MessageCallback | None, cancel: threading.Event | None
+) -> Iterator[None]:
+    """Model indirilirken yüzdeyi bildirir ve iptali dinler.
+
+    Paket indirme ilerlemesini modül düzeyindeki ``tqdm`` ile gösterir; süre boyunca
+    onun yerine kendi sayacımız geçer.
+    """
+    from audio_separator.separator import separator as module
+
+    class _Counter:
+        def __init__(self, *args: Any, total: int = 0, **kwargs: Any) -> None:
+            self.total, self.done, self.last = total, 0, -1
+
+        def update(self, amount: int = 1) -> None:
+            check_cancel(cancel)
+            self.done += amount
+            percent = int(100 * self.done / self.total) if self.total else 0
+            # Küçük yardımcı dosyalar için ileti üretme.
+            if notify and percent != self.last and self.total > 5_000_000:
+                self.last = percent
+                size = self.total / 1e6
+                notify(f"Model indiriliyor (%{percent}, {size:.0f} MB)…")
+
+        def close(self) -> None:
+            pass
+
+    original = getattr(module, "tqdm", None)
+    module.tqdm = _Counter
+    try:
+        yield
+    finally:
+        module.tqdm = original
+
+
+class AudioSeparatorBackend:
+    name = "audio-separator"
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._separator: Any = None
+        self._loaded: tuple[str, str] | None = None
+
+    # -- aygıt ---------------------------------------------------------------
+
+    def resolve_device(self, requested: str) -> str:
+        import torch
+
+        available = ["cpu"]
+        mps = getattr(torch.backends, "mps", None)
+        if mps is not None and mps.is_available():
+            available.insert(0, "mps")
+        if torch.cuda.is_available():
+            available.insert(0, "cuda")
+        if requested in ("auto", "", None):
+            return available[0]
+        if requested not in available:
+            raise ValueError(
+                f"İstenen aygıt kullanılamıyor: {requested} "
+                f"(kullanılabilir: {', '.join(available)})"
+            )
+        return requested
+
+    def device_name(self, device: str) -> str:
+        if device == "cuda":
+            import torch
+
+            return torch.cuda.get_device_name(0)
+        if device == "mps":
+            return "Apple GPU (Metal)"
+        with contextlib.suppress(OSError):
+            for line in Path("/proc/cpuinfo").read_text().splitlines():
+                if line.startswith("model name"):
+                    return line.split(":", 1)[1].strip()
+        return platform.processor() or platform.machine() or "CPU"
+
+    # -- model yükleme ---------------------------------------------------------
+
+    def _get_separator(self) -> Any:
+        if self._separator is None:
+            paths.ensure_tools_on_path()
+            from audio_separator.separator import Separator
+
+            directory = paths.models_dir()
+            directory.mkdir(parents=True, exist_ok=True)
+            self._separator = Separator(
+                log_level=logging.WARNING,
+                model_file_dir=str(directory),
+                output_dir=tempfile.gettempdir(),  # kullanılmaz; dosya yazdırmıyoruz
+            )
+            self._separator.model_file_dir = str(directory)
+        return self._separator
+
+    def _load(
+        self,
+        model: str,
+        device: str,
+        notify: MessageCallback | None,
+        cancel: threading.Event | None,
+    ) -> Any:
+        import torch
+
+        separator = self._get_separator()
+        if self._loaded == (model, device) and separator.model_instance is not None:
+            return separator.model_instance
+        # Yeni modeli yüklemeden önce eskisini bırak; ikisi birden bellekte durmasın.
+        self._unload()
+        separator.torch_device = torch.device(device)
+        with _download_hook(notify, cancel):
+            separator.download_model_files(MODELS[model].filename)
+            check_cancel(cancel)
+            if notify:
+                notify("Model yükleniyor…")
+            try:
+                separator.load_model(MODELS[model].filename, force_reload=True)
+            except SystemExit as exc:  # paket bozuk model dosyasında sys.exit çağırıyor
+                raise RuntimeError(
+                    f"Model yüklenemedi: {MODELS[model].filename}. Dosya bozuk olabilir; "
+                    f"{paths.models_dir()} klasöründen silip yeniden deneyin."
+                ) from exc
+        self._loaded = (model, device)
+        return separator.model_instance
+
+    def _unload(self) -> None:
+        self._loaded = None
+        if self._separator is None or self._separator.model_instance is None:
+            return
+        self._separator.model_instance = None
+        gc.collect()
+        import torch
+
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+    def release(self) -> None:
+        with self._lock:
+            self._unload()
+
+    # -- çıkarım ----------------------------------------------------------------
+
+    def run(
+        self,
+        model: str,
+        mix: np.ndarray,
+        workdir: Path,
+        *,
+        device: str,
+        overlap: int | None = None,
+        progress: FractionCallback | None = None,
+        notify: MessageCallback | None = None,
+        cancel: threading.Event | None = None,
+    ) -> dict[str, np.ndarray]:
+        import torch
+
+        with self._lock:
+            instance = self._load(model, device, notify, cancel)
+            if type(instance).__name__ == "DemucsSeparator":
+                stems, infer, settings = self._demucs(instance, mix, device)
+            else:
+                stems, infer, settings = self._mdxc(instance, device, MODELS[model].stft_hop)
+            # Modelin çıkışlarını stemlab adlarına çevir ("Vocals" → "vocals" → ör. "lead_vocals").
+            renames = MODELS[model].renames
+            names = [_STEM_ALIASES.get(s.lower(), s.lower()) for s in stems]
+            names = [renames.get(s, s) for s in names]
+            with torch.inference_mode():
+                estimates = run_chunked(
+                    mix, names, infer, workdir,
+                    overlap=overlap or 2, progress=progress, cancel=cancel, **settings,
+                )  # fmt: skip
+        return {name: estimates[name] for name in MODELS[model].stems}
+
+    @staticmethod
+    def _mdxc(
+        instance: Any, device: str, stft_hop: int | None = None
+    ) -> tuple[list[str], Callable[[np.ndarray], np.ndarray], dict[str, Any]]:
+        """Roformer ve MDX23C ağları: (1, 2, n) → (1, [kanal,] 2, n)."""
+        import torch
+
+        config = instance.model_data_cfgdict
+        target = config.training.get("target_instrument")
+        stems = [target] if target else list(config.training.instruments)
+        network = instance.model_run
+        roformer = bool(instance.is_roformer)
+        hop = int(
+            (config.model.get("stft_hop_length") if roformer else None) or config.audio.hop_length
+        )
+        chunk = hop * (int(config.inference.dim_t) - 1)
+        if roformer:
+            if stft_hop:
+                network.stft_kwargs["hop_length"] = hop = stft_hop
+            # Paket parçayı inference.dim_t'den türetir; bazı dosyalarda bu, modelin
+            # eğitildiği uzunluktan (audio.chunk_size) kısadır ve bağlamı daraltır.
+            native = int(config.audio.get("chunk_size") or chunk)
+            chunk = round(native / hop) * hop
+
+        def infer(part: np.ndarray) -> np.ndarray:
+            out = network(torch.from_numpy(part)[None].to(device))[0]
+            if out.ndim == 2:
+                out = out[None]
+            return out[: len(stems)].float().cpu().numpy()
+
+        settings: dict[str, Any] = {"chunk": chunk}
+        if roformer:
+            # Roformer değişken uzunluk kabul eder; kısa dosyada bütün parçayı hesaplama.
+            settings.update(min_chunk=hop * 300, pad_multiple=hop)
+        return stems, infer, settings
+
+    @staticmethod
+    def _demucs(
+        instance: Any, mix: np.ndarray, device: str
+    ) -> tuple[list[str], Callable[[np.ndarray], np.ndarray], dict[str, Any]]:
+        """Demucs v4: giriş tüm parçanın ortalaması/sapması ile ölçeklenir, çıkışta geri alınır."""
+        import torch
+
+        instance._ensure_model_loaded()
+        bag = instance.demucs_model_instance
+        members = list(getattr(bag, "models", [bag]))
+        weights = np.asarray(getattr(bag, "weights", [[1.0] * len(bag.sources)]), dtype=np.float32)
+        weights = weights / weights.sum(axis=0, keepdims=True)
+        chunk = min(int(float(m.segment) * m.samplerate) for m in members)
+
+        mono = np.asarray(mix, dtype=np.float32).mean(axis=0)
+        mean = float(mono.mean()) if mono.size else 0.0
+        std = max(float(mono.std()) if mono.size else 0.0, 1e-8)
+
+        def infer(part: np.ndarray) -> np.ndarray:
+            x = ((torch.from_numpy(part) - mean) / std)[None].to(device)
+            total: np.ndarray | None = None
+            for member, member_weights in zip(members, weights, strict=True):
+                if not member_weights.any():
+                    continue
+                out = member.to(device)(x)[0].float().cpu().numpy() * member_weights[:, None, None]
+                total = out if total is None else total + out
+            assert total is not None
+            return total * std
+
+        return list(bag.sources), infer, {"chunk": chunk}

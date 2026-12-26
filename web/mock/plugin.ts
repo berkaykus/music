@@ -1,0 +1,299 @@
+/**
+ * Development mock of the stemlab HTTP API (docs/ARCHITECTURE.md, "Sunucu").
+ * Active only with `vite --mode mock`; never part of the production bundle.
+ * Follows the finished server where the document is silent (409 before "done", delayed cancel…).
+ *
+ * File names steer the outcome: "*hata*" fails while separating, "*bozuk*" is rejected with 400.
+ * MOCK_SECONDS sets the length of the generated song, MOCK_JOB_SECONDS the time a job takes.
+ */
+import { randomBytes } from "node:crypto";
+import { createReadStream, statSync } from "node:fs";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import type { Connect, Plugin } from "vite";
+import type { ExportRequest, Job, JobOptions, Preset, Stem } from "../src/api/types";
+import { CHILDREN, MAIN, RATE, encode, preview, samples } from "./synth.ts";
+
+const SECONDS = Number(process.env.MOCK_SECONDS ?? 64);
+const JOB_SECONDS = Number(process.env.MOCK_JOB_SECONDS ?? 9);
+
+const LABELS: Record<string, [string, string]> = {
+  vocals: ["Vokal", "#e879f9"],
+  drums: ["Davul", "#fb923c"],
+  bass: ["Bas", "#60a5fa"],
+  guitar: ["Gitar", "#4ade80"],
+  piano: ["Piyano / Klavye", "#facc15"],
+  other: ["Diğer", "#94a3b8"],
+  kick: ["Kick", "#f87171"],
+  snare: ["Trampet", "#fdba74"],
+  toms: ["Tomlar", "#d97706"],
+  hihat: ["Hi-hat", "#fde68a"],
+  ride: ["Ride", "#a3e635"],
+  crash: ["Crash", "#2dd4bf"],
+  lead_vocals: ["Ana vokal", "#f472b6"],
+  backing_vocals: ["Geri vokal", "#a78bfa"],
+};
+
+const PRESETS: Preset[] = [
+  { id: "fast", label: "Hızlı", description: "Tek geçiş. Taslak dinleme ve hızlı deneme için.", stems: MAIN, models: ["htdemucs_6s.yaml"], supports_drum_split: false, supports_vocal_split: false, relative_speed: 0.6 },
+  { id: "balanced", label: "Dengeli", description: "Altı kanalı tek geçişte, yüksek ayrım kalitesiyle çıkarır.", stems: MAIN, models: ["BS-Roformer-SW.ckpt"], supports_drum_split: true, supports_vocal_split: true, relative_speed: 3 },
+  { id: "studio", label: "Stüdyo", description: "Önce vokali ayrı bir modelle çıkarır, sonra kalan enstrümanları ayırır.", stems: MAIN, models: ["vocals.ckpt", "BS-Roformer-SW.ckpt"], supports_drum_split: true, supports_vocal_split: true, relative_speed: 5.5 },
+];
+
+const STAGES: [stage: string, message: string, weight: number][] = [
+  ["decode", "Dosya okunuyor…", 0.08],
+  ["separate", "Enstrümanlar ayrılıyor…", 0.6],
+  ["split_drums", "Davul parçaları ayrılıyor…", 0.12],
+  ["split_vocals", "Vokal, ana ve geri vokal olarak ayrılıyor…", 0.12],
+  ["finalize", "Kanallar yazılıyor…", 0.08],
+];
+
+const CANCELLING = "İptal ediliyor…";
+const jobs = new Map<string, Job>();
+/** Jobs asked to stop while running; the runner notices at its next step, like the real engine. */
+const stopping = new Set<string>();
+const listeners = new Map<string, Set<ServerResponse>>();
+/** Stems whose preview is missing, as `<job>/<stem>`. */
+const BROKEN = new Set<string>();
+let running: string | null = null;
+
+const finished = (job: Job) => ["done", "error", "cancelled"].includes(job.status);
+
+function stem(name: string, parent: string | null): Stem {
+  const pcm = samples(name, SECONDS);
+  let peak = 0;
+  let power = 0;
+  for (const v of pcm) {
+    peak = Math.max(peak, Math.abs(v));
+    power += v * v;
+  }
+  const silent = peak < 1e-4;
+  const [label, color] = LABELS[name]!;
+  return { name, label, parent, peak, rms_db: silent ? -120 : 10 * Math.log10(power / pcm.length), silent, color };
+}
+
+function finish(job: Job, elapsed: number) {
+  const stems = MAIN.flatMap((name) => {
+    const split = (name === "drums" && job.options.split_drums) || (name === "vocals" && job.options.split_vocals);
+    return [stem(name, null), ...(split ? CHILDREN[name]!.map((child) => stem(child, name)) : [])];
+  });
+  Object.assign(job, {
+    status: "done", progress: 1, stage: "finalize", message: "Tamamlandı", stems,
+    finished_at: new Date().toISOString(),
+    result: { device: "cpu", models: PRESETS.find((p) => p.id === job.options.preset)!.models, elapsed_seconds: elapsed, reconstruction_error_db: -138.4, warnings: [] },
+  } satisfies Partial<Job>);
+}
+
+function publish(job: Job) {
+  for (const res of listeners.get(job.id) ?? []) {
+    res.write(`event: job\ndata: ${JSON.stringify(job)}\n\n`);
+    if (finished(job)) res.end();
+  }
+  if (finished(job)) listeners.delete(job.id);
+}
+
+function queueChanged() {
+  if (running === null) {
+    const next = [...jobs.values()].find((j) => j.status === "queued");
+    if (next) void run(next);
+  }
+  let position = 1;
+  for (const job of jobs.values())
+    if (job.status === "queued") {
+      job.queue_position = position++;
+      publish(job);
+    }
+}
+
+async function run(job: Job) {
+  running = job.id;
+  Object.assign(job, { status: "running", queue_position: 0 });
+  const stages = STAGES.filter(([s]) => !s.startsWith("split_") || job.options[s as "split_drums" | "split_vocals"]);
+  const total = stages.reduce((a, s) => a + s[2], 0);
+  const started = Date.now();
+  while (job.status === "running") {
+    if (stopping.delete(job.id)) {
+      Object.assign(job, { status: "cancelled", message: "İptal edildi", finished_at: new Date().toISOString() });
+      break;
+    }
+    const p = Math.min(1, (Date.now() - started) / 1000 / JOB_SECONDS);
+    let acc = 0;
+    const current = stages.find((s) => (acc += s[2] / total) > p) ?? stages.at(-1)!;
+    Object.assign(job, { progress: Math.min(0.99, p), stage: current[0], message: job.message === CANCELLING ? CANCELLING : current[1] });
+    if (job.filename.includes("hata") && p > 0.4) {
+      Object.assign(job, { status: "error", finished_at: new Date().toISOString(), error: "Ayırma yarıda kaldı: ekran kartı belleği yetersiz (gereken 7,2 GB, boş 3,9 GB). Hızlı ön ayarı deneyin ya da işlemci ile çalıştırın." });
+      break;
+    }
+    if (p >= 1) {
+      finish(job, (Date.now() - started) / 1000);
+      break;
+    }
+    publish(job);
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  if (jobs.has(job.id)) publish(job);
+  running = null;
+  queueChanged();
+}
+
+function create(filename: string, options: JobOptions, created = new Date()): Job {
+  const job: Job = {
+    id: randomBytes(6).toString("hex"),
+    filename, title: filename.replace(/\.[^.]+$/, ""),
+    status: "queued", progress: 0, stage: "decode", message: "Sırada bekliyor", queue_position: 1,
+    created_at: created.toISOString(), finished_at: null, options,
+    source: { duration: SECONDS, sample_rate: RATE, channels: 2, codec: "mp3", bit_depth: null },
+    stems: [], result: null, error: null,
+  };
+  jobs.set(job.id, job);
+  return job;
+}
+
+function seed() {
+  const day = 86400_000;
+  const split = { preset: "studio", split_drums: true, split_vocals: true };
+  const a = create("Gece Yolculuğu (demo).wav", split, new Date(Date.now() - 2 * day));
+  finish(a, 812);
+  const b = create("prova_kaydi_03.m4a", { preset: "balanced", split_drums: false, split_vocals: false }, new Date(Date.now() - day));
+  finish(b, 331);
+  BROKEN.add(`${b.id}/guitar`);
+  b.result!.warnings.push("Gitar kanalının önizlemesi hazırlanamadı; kanal dışa aktarılabilir.");
+  const c = create("canli-kayit.flac", { preset: "studio", split_drums: false, split_vocals: false }, new Date(Date.now() - day / 2));
+  Object.assign(c, { status: "error", progress: 0.31, error: "Sunucu yeniden başlatıldı, iş yarıda kaldı.", finished_at: c.created_at });
+}
+
+const readBody = (req: IncomingMessage) =>
+  new Promise<Buffer>((resolve, reject) => {
+    const parts: Buffer[] = [];
+    req.on("data", (c: Buffer) => parts.push(c)).on("end", () => resolve(Buffer.concat(parts))).on("error", reject);
+  });
+
+function json(res: ServerResponse, status: number, body: unknown) {
+  res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
+}
+
+function sendFile(req: IncomingMessage, res: ServerResponse, file: string) {
+  const size = statSync(file).size;
+  const range = /bytes=(\d+)-(\d*)/.exec(req.headers.range ?? "");
+  const start = range ? Number(range[1]) : 0;
+  const end = range?.[2] ? Math.min(Number(range[2]), size - 1) : size - 1;
+  res.writeHead(range ? 206 : 200, {
+    "content-type": "audio/mpeg", "accept-ranges": "bytes", "content-length": end - start + 1,
+    ...(range ? { "content-range": `bytes ${start}-${end}/${size}` } : {}),
+  });
+  createReadStream(file, { start, end }).pipe(res);
+}
+
+function attachment(res: ServerResponse, name: string, type: string, body: Buffer) {
+  res.writeHead(200, {
+    "content-type": type, "content-length": body.length,
+    "content-disposition": `attachment; filename="export"; filename*=UTF-8''${encodeURIComponent(name)}`,
+  }).end(body);
+}
+
+function peaksOf(name: string, points: number): number[] {
+  const pcm = samples(name, SECONDS);
+  const step = pcm.length / points;
+  return Array.from({ length: points }, (_, i) => {
+    let p = 0;
+    for (let j = Math.floor(i * step); j < (i + 1) * step; j++) p = Math.max(p, Math.abs(pcm[j] ?? 0));
+    return Number(Math.min(1, p).toFixed(4));
+  });
+}
+
+async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
+  const path = url.pathname.replace(/^\/api/, "");
+  const method = req.method ?? "GET";
+  if (path === "/health") return json(res, 200, { status: "ok", version: "0.1.0", device: "cpu", device_name: "Mock CPU", backend: "mock" });
+  if (path === "/presets") return json(res, 200, PRESETS);
+  if (path === "/jobs" && method === "GET")
+    return json(res, 200, [...jobs.values()].sort((a, b) => b.created_at.localeCompare(a.created_at)));
+  if (path === "/jobs" && method === "POST") {
+    const body = (await readBody(req)).toString("latin1");
+    const utf8 = (s: string) => Buffer.from(s, "latin1").toString("utf8");
+    const filename = utf8(/name="file"; filename="([^"]*)"/.exec(body)?.[1] ?? "");
+    const options = /name="options"\r\n(?:[^\r]+\r\n)*\r\n([^\r]*)/.exec(body)?.[1];
+    if (!filename || !options) return json(res, 422, { detail: "file ve options alanları gerekli" });
+    if (filename.includes("bozuk")) return json(res, 400, { detail: "Bu dosya okunamadı: içinde ses akışı bulunamadı." });
+    const job = create(filename, JSON.parse(options) as JobOptions);
+    queueChanged();
+    return json(res, 201, job);
+  }
+
+  const match = /^\/jobs\/(\w+)(?:\/(.*))?$/.exec(path);
+  const job = match && jobs.get(match[1]!);
+  if (!match || !job) return json(res, 404, { detail: "İş bulunamadı." });
+  const rest = match[2] ?? "";
+
+  if (!rest && method === "GET") return json(res, 200, job);
+  if (!rest && method === "DELETE") {
+    if (!finished(job)) Object.assign(job, { status: "cancelled" });
+    publish(job);
+    jobs.delete(job.id);
+    return res.writeHead(204).end();
+  }
+  if (rest === "cancel" && method === "POST") {
+    if (job.status === "running") {
+      setTimeout(() => stopping.add(job.id), 1500);
+      job.message = CANCELLING;
+      publish(job);
+    } else if (job.status === "queued") {
+      Object.assign(job, { status: "cancelled", message: "İptal edildi", finished_at: new Date().toISOString() });
+      publish(job);
+      queueChanged();
+    }
+    return json(res, 200, job);
+  }
+  if (rest === "events") {
+    res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+    res.write(`event: job\ndata: ${JSON.stringify(job)}\n\n`);
+    if (finished(job)) return res.end();
+    const set = listeners.get(job.id) ?? new Set();
+    listeners.set(job.id, set.add(res));
+    req.on("close", () => set.delete(res));
+    return;
+  }
+  if (job.status !== "done") return json(res, 409, { detail: "İş henüz tamamlanmadı." });
+  if (rest === "source/audio") return sendFile(req, res, preview("source", SECONDS));
+  const part = /^stems\/(\w+)\/(audio|peaks|download)$/.exec(rest);
+  if (part) {
+    const [, name, kind] = part as unknown as [string, string, string];
+    if (!job.stems.some((s) => s.name === name)) return json(res, 404, { detail: "Kanal bulunamadı." });
+    if (kind === "audio" && BROKEN.has(`${job.id}/${name}`)) return json(res, 404, { detail: "Önizleme yok." });
+    if (kind === "audio") return sendFile(req, res, preview(name, SECONDS));
+    if (kind === "peaks") {
+      const points = Number(url.searchParams.get("points") ?? 1200);
+      return json(res, 200, { points, peaks: peaksOf(name, points) });
+    }
+    return attachment(res, `${job.title} - ${LABELS[name]![0]}.wav`, "audio/wav", encode(samples(name, SECONDS), ["-ac", "2", "-c:a", "pcm_s24le", "-f", "wav", "-"]));
+  }
+  if (rest === "export" && method === "POST") {
+    const body = JSON.parse((await readBody(req)).toString()) as ExportRequest;
+    const known = body.stems.every((name) => job.stems.some((s) => s.name === name));
+    if (!known) return json(res, 422, { detail: "Bilinmeyen kanal." });
+    if (body.layout === "multichannel" && !["wav", "flac"].includes(body.format))
+      return json(res, 422, { detail: "Çok kanallı dosya yalnızca WAV ya da FLAC olabilir." });
+    if (body.layout === "multichannel" && body.format === "flac" && body.stems.length * 2 > 8)
+      return json(res, 422, { detail: "FLAC en çok 8 ses kanalı taşır." });
+    if (Object.values(body.gains_db ?? {}).some((g) => g === null || g < -120 || g > 24))
+      return json(res, 422, { detail: "Kazanç -120 ile +24 dB arasında olmalı." });
+    await new Promise((r) => setTimeout(r, 2500));
+    if (body.layout === "separate" && body.stems.length !== 1)
+      return attachment(res, `${job.title}.zip`, "application/zip", Buffer.concat([Buffer.from("PK\x05\x06"), Buffer.alloc(18)]));
+    return attachment(res, `${job.title}.${body.format}`, "application/octet-stream", Buffer.alloc(4096));
+  }
+  return json(res, 404, { detail: "Not Found" });
+}
+
+export function mockApi(): Plugin {
+  seed();
+  const middleware: Connect.NextHandleFunction = (req, res, next) => {
+    const url = new URL(req.url ?? "/", "http://mock");
+    if (!url.pathname.startsWith("/api/")) return next();
+    api(req, res, url).catch((error: unknown) => json(res, 500, { detail: String(error) }));
+  };
+  return {
+    name: "stemlab-mock-api",
+    configureServer: (server) => void server.middlewares.use(middleware),
+    configurePreviewServer: (server) => void server.middlewares.use(middleware),
+  };
+}

@@ -1,0 +1,162 @@
+# Mimari
+
+Amaç: kullanıcı bir müzik dosyası yükler; sistem şarkıyı enstrüman kanallarına
+(vokal, davul, bas, gitar, piyano/klavye, diğer; istenirse davul ve vokal alt
+kanalları) ayırır; kullanıcı kanalları dinler ve WAV/FLAC/MP3 vb. olarak dışarı alır.
+
+## Bileşenler
+
+| Bileşen | Konum | Görev |
+|---|---|---|
+| Motor | `src/stemlab/` (`engine.py`, `audio.py`, `presets.py`, `backends/`, `pipeline.py`, `export.py`, `cli.py`) | Ses okuma, model çalıştırma, kanal üretimi, dışa aktarma, komut satırı |
+| Sunucu | `src/stemlab/server/` | HTTP API, iş kuyruğu, dosya saklama, web arayüzünü sunma |
+| Web arayüzü | `web/` (Vite + React + TypeScript) | Yükleme, ilerleme, kanal mikseri, dışa aktarma |
+
+Motor ile sunucu arasındaki arayüz `src/stemlab/types.py` dosyasında sabittir.
+Sunucu ile web arayüzü arasındaki arayüz aşağıdaki HTTP API'dir.
+
+## Motor
+
+### Ses işleme kuralları
+
+1. Kaynak dosya ffmpeg ile okunur (mp3, wav, flac, m4a, ogg, aiff, opus, video içi ses…).
+2. Çalışma biçimi 32 bit kayan nokta. Ara adımlarda 16 bit'e inilmez, tepe
+   normalizasyonu uygulanmaz, kazanç değiştirilmez.
+3. Modeller 44,1 kHz stereo çalışır. Kaynak farklıysa giriş yüksek kaliteli
+   (soxr VHQ) yeniden örneklenir, çıkan kanallar kaynak örnek hızına geri çevrilir.
+   Mono kaynak çift mono olarak işlenir, çıktı yeniden monoya indirilir.
+4. Her kanal kaynakla aynı örnek hızında, aynı kanal sayısında ve aynı örnek
+   sayısındadır; kanallar örnek hassasiyetinde hizalıdır.
+5. `other` kanalı artık kanaldır: `other = miks − (vocals + drums + bass + guitar + piano)`.
+   Böylece ana kanalların toplamı özgün miksi verir (toplam hatası < −100 dBFS).
+   Alt kanallarda da aynı kural: son alt kanal üst kanaldan kalanı taşır.
+6. Pratikte boş kanallar (`silent=True`) yine yazılır ama işaretlenir.
+
+### Ön ayarlar
+
+| Kimlik | Ad | Yöntem |
+|---|---|---|
+| `fast` | Hızlı | `htdemucs_6s` tek geçiş |
+| `balanced` | Dengeli | `BS-Roformer-SW` 6 kanal tek geçiş |
+| `studio` | Stüdyo | Önce özel vokal modeli ile vokal/enstrümantal, sonra enstrümantal üzerinde `BS-Roformer-SW` |
+
+İsteğe bağlı alt ayırma: davul → kick/snare/toms/hihat/ride/crash
+(`MDX23C-DrumSep`), vokal → ana/geri vokal (karaoke modeli).
+
+Model dosyaları ilk kullanımda indirilir ve `STEMLAB_MODELS` klasöründe saklanır.
+Varsayılan klasörler `src/stemlab/paths.py` içinde tanımlıdır: kök klasör
+Windows'ta `%LOCALAPPDATA%\stemlab`, macOS'ta `~/Library/Application Support/stemlab`,
+Linux'ta `~/.local/share/stemlab`; modeller `models/`, işler `data/`, ffmpeg `bin/` altında.
+
+### Test motoru
+
+`STEMLAB_BACKEND=fake` ortam değişkeni ile model indirmeyen, süzgeç tabanlı,
+hızlı ve deterministik bir ayırıcı devreye girer. Sunucu ve arayüz testleri bunu
+kullanır. Kurallar (hizalama, toplam = miks) bu ayırıcıda da geçerlidir.
+
+### Komut satırı
+
+```
+stemlab separate sarki.mp3 -o cikti/ --preset studio --split-drums --format wav --bit-depth 24
+stemlab serve --host 127.0.0.1 --port 8000
+stemlab presets
+```
+
+## Sunucu (HTTP API)
+
+Taban yol `/api`. JSON alan adları snake_case. Hata gövdesi: `{"detail": "..."}`.
+Veri klasörü `STEMLAB_DATA` (varsayılan: kullanıcı kök klasöründe `data/`):
+`data/jobs/<id>/` altında `job.json`, `source.<uzantı>`, `stems/<ad>.wav`,
+`preview/<ad>.mp3`, `peaks.json`. İşler yeniden
+başlatmada diskten geri yüklenir (yarıda kalan iş `error` olur). Aynı anda tek iş
+çalışır, diğerleri sırada bekler.
+
+### Tipler
+
+```jsonc
+// Job
+{
+  "id": "a1b2c3d4e5f6",
+  "filename": "sarki.mp3",
+  "title": "sarki",                    // dosya adından ya da etiketten
+  "status": "queued|running|done|error|cancelled",
+  "progress": 0.42,                    // 0..1
+  "stage": "separate",                 // decode|separate|split_drums|split_vocals|finalize
+  "message": "Enstrümanlar ayrılıyor…",
+  "queue_position": 0,                 // running/done için 0
+  "created_at": "2026-12-26T10:00:00Z",
+  "started_at": null,                  // iş çalışmaya başlayınca dolar; sıradayken null
+  "finished_at": null,
+  "options": {"preset": "studio", "split_drums": false, "split_vocals": false},
+  "source": {"duration": 215.3, "sample_rate": 44100, "channels": 2, "codec": "mp3", "bit_depth": null},
+  "stems": [                           // yalnızca status=done iken dolu
+    {"name": "vocals", "label": "Vokal", "parent": null, "peak": 0.91, "rms_db": -18.2, "silent": false,
+     "color": "#e879f9"}
+  ],
+  "result": {"device": "cpu", "models": ["..."], "elapsed_seconds": 512.0, "reconstruction_error_db": -140.0, "warnings": []},
+  "error": null
+}
+```
+
+Kanal etiketleri: vocals=Vokal, drums=Davul, bass=Bas, guitar=Gitar,
+piano=Piyano / Klavye, other=Diğer, kick=Kick, snare=Trampet, toms=Tomlar,
+hihat=Hi-hat, ride=Ride, crash=Crash, lead_vocals=Ana vokal, backing_vocals=Geri vokal.
+
+### Uç noktalar
+
+| Yöntem | Yol | Açıklama |
+|---|---|---|
+| GET | `/api/health` | `{"status":"ok","version":"0.1.0","device":"cpu","device_name":"…","backend":"…"}` |
+| GET | `/api/presets` | `[{"id","label","description","stems":[…],"models":[…],"supports_drum_split","supports_vocal_split","relative_speed"}]` |
+| POST | `/api/jobs` | `multipart/form-data`: `file` (ses dosyası), `options` (JSON metni: `{"preset","split_drums","split_vocals"}`) → `201` + Job. Geçersiz ses dosyası → `400`. |
+| GET | `/api/jobs` | Job listesi, yeniden eskiye |
+| GET | `/api/jobs/{id}` | Job |
+| DELETE | `/api/jobs/{id}` | Çalışıyorsa iptal eder, sonra işi ve dosyalarını siler → `204` |
+| POST | `/api/jobs/{id}/cancel` | Çalışan/sıradaki işi iptal eder, kaydı tutar → Job |
+| GET | `/api/jobs/{id}/events` | `text/event-stream`. Her olay `event: job` + `data: <Job JSON>`; iş bitince son olay gönderilir ve akış kapanır. 15 sn'de bir `: ping` yorumu. |
+| GET | `/api/jobs/{id}/source/audio` | Özgün dosyanın önizlemesi (MP3 192 kb/sn, `Range` destekli) |
+| GET | `/api/jobs/{id}/source/peaks?points=1200` | Özgün dosyanın dalga biçimi verisi (kanal uç noktasıyla aynı biçim) |
+| GET | `/api/jobs/{id}/stems/{name}/audio` | Kanal önizlemesi (MP3 192 kb/sn, `Range` destekli). Önizlemeler iş biterken hazırlanır; tüm kanallarda örnek hizası aynıdır. |
+| GET | `/api/jobs/{id}/stems/{name}/peaks?points=1200` | `{"points":1200,"peaks":[0..1,…]}` dalga biçimi verisi |
+| GET | `/api/jobs/{id}/stems/{name}/download?format=wav&bit_depth=24` | Tek kanalı dosya olarak indirir |
+| POST | `/api/jobs/{id}/export` | Aşağıdaki gövde → dosya (`Content-Disposition: attachment`) |
+
+```jsonc
+// POST /api/jobs/{id}/export gövdesi
+{
+  "stems": ["vocals", "drums"],        // boş/eksik = tüm kanallar (alt kanallar dahil değil)
+  "format": "wav",                     // wav|flac|aiff|mp3|m4a|ogg
+  "bit_depth": "24",                   // "16"|"24"|"32f" (wav/flac/aiff)
+  "sample_rate": null,                 // null = kaynak; 44100|48000|88200|96000
+  "bitrate_kbps": 320,                 // mp3/m4a/ogg
+  "layout": "separate",                // separate → ZIP (tek kanal seçiliyse doğrudan dosya)
+                                       // multichannel → tek çok kanallı WAV/FLAC
+                                       // mixdown → gains_db uygulanmış tek stereo dosya
+  "gains_db": {"vocals": -3.0}         // yalnızca mixdown; listede olmayan kanal 0 dB
+}
+```
+
+Sunucu ayrıca `web/dist` klasörünü `/` altında sunar (SPA; bilinmeyen yollar
+`index.html` döner). Geliştirmede Vite `/api` isteklerini `http://127.0.0.1:8000`
+adresine yönlendirir.
+
+## Web arayüzü
+
+Tek sayfa, Türkçe. Akış:
+
+1. **Yükleme**: sürükle-bırak ya da dosya seç; ön ayar (Hızlı/Dengeli/Stüdyo) ve
+   alt ayırma seçenekleri; "Ayır" düğmesi.
+2. **İlerleme**: aşama metni, yüzde, sıra konumu, iptal.
+3. **Mikser**: her kanal için renkli dalga biçimi, solo / sessiz / ses düzeyi,
+   ortak oynatma başlığı ve zaman çizgisi, eşzamanlı oynatma, kanal başına indirme.
+4. **Dışa aktarma**: kanal seçimi, biçim, bit derinliği, örnek hızı, düzen
+   (ayrı dosyalar ZIP / çok kanallı tek dosya / mikserdeki düzeylerle miks).
+5. **Geçmiş**: önceki işler listesi; aç, sil.
+
+## Çalıştırma
+
+```
+uv sync --extra cpu            # ya da --extra gpu
+(cd web && npm install && npm run build)
+uv run stemlab serve           # http://127.0.0.1:8000
+```
