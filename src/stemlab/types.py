@@ -17,9 +17,26 @@ from typing import Literal, Protocol
 
 # Ana kanallar (sabit sıra). "other", toplamı özgün miksle eşitleyen artık kanaldır.
 MAIN_STEMS: tuple[str, ...] = ("vocals", "drums", "bass", "guitar", "piano", "other")
-# İsteğe bağlı alt kanallar.
+# İsteğe bağlı alt kanallar. Her bölmede son alt kanal artıktır: alt kanalların toplamı üst
+# kanala eşittir. Motor, şarkıda bulunmayan enstrümanın alt kanalını hiç üretmeyebilir; o
+# durumda sesi artık alt kanalda kalır.
 DRUM_SUBSTEMS: tuple[str, ...] = ("kick", "snare", "toms", "hihat", "ride", "crash")
 VOCAL_SUBSTEMS: tuple[str, ...] = ("lead_vocals", "backing_vocals")
+# "Diğer" kanalından çıkarılabilen enstrümanlar; "other_rest" geriye kalandır.
+OTHER_SUBSTEMS: tuple[str, ...] = ("wind", "strings", "organ", "keys", "other_rest")
+# Motorun üretebileceği bütün alt kanal adları ve üst kanalları. Arayüz ve sunucu bu
+# listedeki her ada hazır olmalıdır; motor sürümüne göre yalnızca bir bölümü üretilir.
+SUBSTEM_PARENTS: dict[str, str] = {
+    **dict.fromkeys(DRUM_SUBSTEMS, "drums"),
+    "cymbals": "drums",  # ride + crash ayrılmadığında
+    **dict.fromkeys(VOCAL_SUBSTEMS, "vocals"),
+    **dict.fromkeys(OTHER_SUBSTEMS, "other"),
+    "acoustic_guitar": "guitar",
+    "electric_guitar": "guitar",
+    "sax": "wind",
+    "brass": "wind",
+    "wind_rest": "wind",
+}
 
 PresetId = Literal["fast", "balanced", "studio"]
 ExportFormat = Literal["wav", "flac", "aiff", "mp3", "m4a", "ogg"]
@@ -49,6 +66,7 @@ class PresetInfo:
     models: tuple[str, ...]  # kullanılan model dosya adları
     supports_drum_split: bool
     supports_vocal_split: bool
+    supports_other_split: bool = False
     relative_speed: float  # CPU'da kabaca "işlem süresi / şarkı süresi"
 
 
@@ -57,6 +75,10 @@ class SeparationOptions:
     preset: str = "balanced"  # PresetId
     split_drums: bool = False  # davulu kick/snare/toms/hihat/ride/crash olarak da ayır
     split_vocals: bool = False  # vokali ana vokal / geri vokal olarak da ayır
+    split_other: bool = False  # "diğer" kanalından üflemeli, yaylı, org, klavye çıkar
+    # True ise üç ``split_*`` seçeneği yok sayılır: ana ayırmadan sonra dolu çıkan her üst
+    # kanal kendiliğinden bölünür, boş kanal için ek model geçişi yapılmaz.
+    auto_split: bool = False
     device: str = "auto"  # "auto" | "cpu" | "cuda" | "mps"
 
 
@@ -64,7 +86,9 @@ class SeparationOptions:
 class ProgressEvent:
     fraction: float  # 0.0 – 1.0, tüm işin ilerlemesi (monoton artar)
     stage: (
-        str  # makine kimliği: "decode" | "separate" | "split_drums" | "split_vocals" | "finalize"
+        # makine kimliği: "decode" | "separate" | "split_drums" | "split_vocals" |
+        # "split_other" | "finalize"
+        str
     )
     message: str  # kullanıcıya gösterilecek Türkçe metin
 
@@ -81,9 +105,9 @@ class StemFile:
     hizalıdır).
     """
 
-    name: str  # MAIN_STEMS / DRUM_SUBSTEMS / VOCAL_SUBSTEMS içinden
+    name: str  # MAIN_STEMS ya da SUBSTEM_PARENTS anahtarlarından
     path: Path
-    parent: str | None  # alt kanal ise üst kanalın adı ("drums" / "vocals"), değilse None
+    parent: str | None  # alt kanal ise üst kanalın adı (SUBSTEM_PARENTS), değilse None
     peak: float  # doğrusal tepe değeri (0..1+)
     rms_db: float  # dBFS; sessiz kanalda -120.0
     silent: bool  # kanal pratikte boşsa True (ör. şarkıda piyano yok)
