@@ -8,6 +8,8 @@ dependencies = [
     "numpy>=1.26",
     "soundfile>=0.12",
     "soxr>=0.5",
+    # Ton kaydırma (Rubber Band R3). Lisansı GPLv3: program yalnızca kişisel kullanım içindir.
+    "pedalboard>=0.9.20",
     "fastapi>=0.115",
     "uvicorn[standard]>=0.30",
     "python-multipart>=0.0.9",
