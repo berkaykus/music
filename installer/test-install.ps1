@@ -52,6 +52,13 @@ Write-Host "  kurulu boyut: $sizeMB MB"
 $Cli = Join-Path $AppDir 'stemlab-cli.exe'
 $Py = Join-Path $AppDir 'python\python.exe'
 
+Step "Sistem kitapliklari (programla gelen ffmpeg ve Python neye bagli)"
+$imports = Join-Path $Repo 'scripts\pe_imports.py'
+& $Py -I -X utf8 $imports (Join-Path $AppDir 'ffmpeg')
+Assert ($LASTEXITCODE -eq 0) "ffmpeg icin gereken sistem kitapliklari bu Windows'ta var"
+& $Py -I -X utf8 $imports (Join-Path $AppDir 'python')
+Write-Host "  (Python klasoru icin yalnizca bilgi; cikis kodu $LASTEXITCODE)"
+
 Step "Komut satiri"
 Invoke-Checked $Cli @('--version')
 Invoke-Checked $Cli @('presets')

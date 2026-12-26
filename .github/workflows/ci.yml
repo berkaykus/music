@@ -197,7 +197,9 @@ jobs:
       - name: Visual C++ ve WebView2 kurulu olmayan temiz Windows'ta kur ve dene
         run: |
           $build = [Environment]::OSVersion.Version.Build
-          $image = if ($build -ge 26100) { 'mcr.microsoft.com/windows/servercore:ltsc2025' } else { 'mcr.microsoft.com/windows/servercore:ltsc2022' }
+          # Server Core'da masaustu Windows'un bazi kitapliklari (or. avicap32.dll) yoktur ve ffmpeg
+          # calismaz; kullanicilarin Windows'una en yakin temiz ortam tam Windows taban goruntusudur.
+          $image = if ($build -ge 26100) { 'mcr.microsoft.com/windows/server:ltsc2025' } else { 'mcr.microsoft.com/windows/server:ltsc2022' }
           $setup = (Get-ChildItem setup\*-setup.exe | Select-Object -First 1).Name
           Write-Host "Windows derlemesi $build, kapsayıcı $image, kurulum $setup"
           python scripts\ci_run.py "temiz Windows (kapsayıcı)" -- docker run --rm -v "${PWD}:C:\work" -w C:\work $image powershell -NoProfile -ExecutionPolicy Bypass -File C:\work\installer\test-install.ps1 -Setup "C:\work\setup\$setup" -OutDir C:\work\ci-out-clean -NoGui
