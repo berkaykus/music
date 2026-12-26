@@ -25,7 +25,9 @@ jobs:
       - uses: actions/checkout@v5
       - uses: astral-sh/setup-uv@v6
       - name: ffmpeg
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+        run: |
+          sudo apt-get update && sudo apt-get install -y ffmpeg
+          echo "::notice title=ffmpeg (Linux)::$(ffmpeg -version | head -1)"
       - name: Python ortamı
         run: uv sync --locked --python 3.12 --extra cpu --extra dev
       - name: Kod denetimi (ruff)
@@ -103,9 +105,8 @@ jobs:
       contents: write
     defaults:
       run:
-        # pwsh: adım betikleri UTF-8 okunur (Türkçe başlıklar bozulmaz). Kurulum betikleri yine
-        # kullanıcıların bilgisayarındaki Windows PowerShell 5.1 ile çalıştırılır.
-        shell: pwsh
+        # Kullanıcıların bilgisayarındaki ile aynı kabuk: Windows PowerShell 5.1.
+        shell: powershell
     env:
       STEMLAB_HOME: ${{ github.workspace }}\.stemlab-home
       GITHUB_TOKEN: ${{ github.token }}
@@ -174,9 +175,9 @@ jobs:
           if ($files.Count -eq 0) { Write-Host "Yüklenecek çıktı yok."; exit 0 }
           cmd /c "gh release view ci-debug >nul 2>&1"
           if ($LASTEXITCODE -ne 0) {
-            gh release create ci-debug --draft --title "CI deneme çıktıları" --notes "Otomatik denemelerin ekran görüntüleri ve günlükleri. Silinebilir." --target $env:GITHUB_SHA
+            gh release create ci-debug --draft --title "CI deneme ciktilari" --notes "Otomatik denemelerin ekran görüntüleri ve günlükleri. Silinebilir." --target $env:GITHUB_SHA
           }
-          gh release edit ci-debug --draft --title "CI deneme çıktıları"
+          gh release edit ci-debug --draft --title "CI deneme ciktilari"
           gh release upload ci-debug $files --clobber
 
   installer-clean:
@@ -186,7 +187,7 @@ jobs:
     timeout-minutes: 90
     defaults:
       run:
-        shell: pwsh
+        shell: powershell
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4

@@ -131,7 +131,10 @@ foreach ($name in $ffNames) {
 if (-not $ffName) { throw "Uygun ffmpeg paketi indirilemedi." }
 Write-Host "ffmpeg paketi: $ffName"
 $unpacked = Join-Path $Build 'ffmpeg-unpacked'
-Expand-Archive -Path $zip -DestinationPath $unpacked
+# Expand-Archive, PowerShell 7 icinden cagrilan Windows PowerShell 5.1'de yanlis modulu
+# yukleyip hata verebiliyor; .NET dogrudan kullanilir.
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+[System.IO.Compression.ZipFile]::ExtractToDirectory($zip, $unpacked)
 $ffDir = Join-Path $App 'ffmpeg'
 New-Item -ItemType Directory -Force -Path $ffDir | Out-Null
 $ffBin = Get-ChildItem -Path $unpacked -Recurse -Filter 'ffmpeg.exe' | Select-Object -First 1

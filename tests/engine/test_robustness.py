@@ -74,8 +74,27 @@ def test_lossless_decode_is_bit_exact(make_wav, tmp_path, extension):
     assert np.array_equal(decoded, expected)
 
 
+def damage_reported(result, original, exact: bool = True) -> str:
+    """Hasarlı kaynak hiçbir ffmpeg sürümünde sessizce geçmemeli.
+
+    ffmpeg sürümüne göre iki sonuç da kabul edilir: boşluk sessizlikle doldurulur (hiza
+    korunur) ya da doldurulamaz ama eksik süre uyarıyla bildirilir.
+    """
+    total = read_sum(result)
+    assert len(result.warnings) == 1, result.warnings
+    warning = result.warnings[0]
+    if "sessizlikle dolduruldu" in warning:
+        if exact:
+            assert total.shape == original.shape
+            assert np.abs(total[-44100:] - original[-44100:]).max() < 1e-5  # hiza korunur
+        return "filled"
+    assert "hasarlı ya da eksik" in warning, warning
+    assert total.shape[0] < original.shape[0]
+    return "reported"
+
+
 @needs_ffmpeg
-def test_corrupt_section_is_replaced_by_silence(engine, make_wav, tmp_path):
+def test_corrupt_section_never_passes_silently(engine, make_wav, tmp_path):
     wav = make_wav(seconds=10, subtype="PCM_16")
     flac = encode(wav, tmp_path / "a.flac")
     data = bytearray(flac.read_bytes())
@@ -83,11 +102,7 @@ def test_corrupt_section_is_replaced_by_silence(engine, make_wav, tmp_path):
     data[middle : middle + 2000] = np.random.default_rng(0).bytes(2000)
     flac.write_bytes(data)
     result = engine.separate(flac, tmp_path / "out", FAST)
-    total, original = read_sum(result), sf.read(wav)[0]
-    assert total.shape == original.shape
-    assert np.abs(total[-44100:] - original[-44100:]).max() < 1e-5  # hiza korunur
-    assert len(result.warnings) == 1
-    assert "sessizlikle dolduruldu" in result.warnings[0]
+    damage_reported(result, sf.read(wav)[0])
 
 
 @needs_ffmpeg
@@ -122,13 +137,34 @@ def test_wav_trailing_chunks_are_not_audio(make_wav):
     assert audio._wav_lengths(source) == (1.0, 1.0, False)
 
 
+def packet_seconds(path: Path) -> float:
+    """Dosyadaki ses paketlerinin toplam süresi (zaman damgası boşlukları sayılmaz)."""
+    out = subprocess.run(
+        [paths.ffprobe_exe(), "-v", "error", "-select_streams", "a:0", "-show_entries",
+         "packet=duration_time", "-of", "csv=p=0", str(path)],
+        check=True, capture_output=True, text=True,
+    ).stdout  # fmt: skip
+    values = (line.strip(",") for line in out.split())
+    return sum(float(value) for value in values if value not in ("", "N/A"))
+
+
 @needs_ffmpeg
-def test_missing_timestamps_are_filled(engine, make_wav, tmp_path):
+def test_missing_timestamps_never_pass_silently(engine, make_wav, tmp_path):
     wav = make_wav(seconds=6)
     source = encode(wav, tmp_path / "a.mkv", "-af", "aselect='lt(t,2)+gt(t,4)'", "-c:a", "flac")
+    packets = packet_seconds(source)
+    if packets > 5.0:
+        pytest.skip("bu ffmpeg sürümü kodlarken boşluğu kendisi dolduruyor")
     result = engine.separate(source, tmp_path / "out", FAST)
-    assert result.source.duration == pytest.approx(6, abs=0.05)
-    assert "sessizlikle dolduruldu" in result.warnings[0]
+    version = subprocess.run(
+        [paths.ffmpeg_exe(), "-version"], capture_output=True, text=True
+    ).stdout.splitlines()[0]
+    assert result.warnings, (
+        f"uyarı yok: {version}; paketler {packets:.2f} sn, çözülen {result.source.duration:.2f} sn"
+    )
+    # Kapsayıcının zaman damgası çözünürlüğü (ms) uzunluğu birkaç örnek oynatır.
+    if damage_reported(result, sf.read(wav)[0], exact=False) == "filled":
+        assert result.source.duration == pytest.approx(6, abs=0.05)
 
 
 def fake_decoder(monkeypatch, code: int, message: str) -> None:
