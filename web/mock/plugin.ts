@@ -6,6 +6,7 @@
  * File names steer the outcome: "*hata*" fails while separating, "*bozuk*" is rejected with 400.
  * "*ilk*" starts with a model download. `POST /api/__mock` merges its JSON body into the system
  * state (e.g. {"desktop":true,"gpu_pack":{"nvidia_detected":true}}); MOCK_DESKTOP=1 starts in desktop mode.
+ * {"pick":"cancel"}, {"pick":404} or {"pick":500} sets the answer of the folder dialog.
  * {"install":"fail"} makes the next pack installation fail.
  * MOCK_SECONDS sets the length of the generated song, MOCK_JOB_SECONDS the time a job takes.
  */
@@ -61,9 +62,10 @@ const system: System = {
   disk: { jobs_bytes: 4_812_000_000, models_bytes: 1_730_000_000, free_bytes: 182_000_000_000 },
   gpu_pack: {
     supported: true, nvidia_detected: false, gpu_name: null, installed: false, active: false, needs_restart: false,
-    version: null, download_mb: 2600, task: { state: "idle", progress: 0, message: "" },
+    cuda_unavailable: false, version: null, download_mb: 2600, task: { state: "idle", progress: 0, message: "" },
   },
 };
+let pick: "ok" | "cancel" | number = "ok";
 let failInstall = false;
 let install: NodeJS.Timeout | undefined;
 /** Folders handed out by pick-folder in this session, and the files written to each. */
@@ -104,12 +106,14 @@ async function systemApi(req: IncomingMessage, res: ServerResponse, path: string
     return json(res, 200, system);
   }
   if (path === "/system/gpu-pack/remove") {
-    Object.assign(pack, { installed: false, needs_restart: false, version: null, task: { state: "idle", progress: 0, message: "" } });
+    Object.assign(pack, { installed: false, needs_restart: false, cuda_unavailable: false, version: null, task: { state: "idle", progress: 0, message: "" } });
     return json(res, 200, system);
   }
   if (!system.desktop) return json(res, 404, { detail: "Bu işlem yalnızca masaüstü uygulamasında kullanılabilir." });
   if (path === "/system/pick-folder") {
+    if (typeof pick === "number") return json(res, pick, { detail: pick === 404 ? "Not Found" : "Klasör seçme penceresi açılamadı." });
     await new Promise((r) => setTimeout(r, 2500));
+    if (pick === "cancel") return json(res, 200, { path: null });
     const folder = "D:\\Müzik\\Kanallar\\Yeni albüm çalışmaları";
     if (!folders.has(folder)) folders.set(folder, new Set());
     return json(res, 200, { path: folder });
@@ -280,7 +284,8 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
   const method = req.method ?? "GET";
   if (path === "/health") return json(res, 200, { status: "ok", version: "0.1.0", device: system.device, device_name: system.device_name, backend: "mock" });
   if (path === "/__mock") {
-    const { gpu_pack, disk, install: next, ...rest } = JSON.parse((await readBody(req)).toString());
+    const { gpu_pack, disk, install: next, pick: answer, ...rest } = JSON.parse((await readBody(req)).toString());
+    pick = answer ?? "ok";
     failInstall = next === "fail";
     clearInterval(install);
     Object.assign(system, rest);

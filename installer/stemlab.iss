@@ -73,9 +73,17 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; AppUserModelID: "
 Filename: "{tmp}\MicrosoftEdgeWebview2Setup.exe"; Parameters: "/silent /install"; StatusMsg: "{cm:WebView2Status}"; Check: NeedsWebView2; Flags: waituntilterminated
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
 
+[InstallDelete]
+; Sürüm yükseltmede eski sürümün dosyaları yenileriyle karışmasın.
+Type: filesandordirs; Name: "{app}\python"
+Type: filesandordirs; Name: "{app}\ffmpeg"
+
 [UninstallDelete]
-; Python çalışırken oluşan dosyalar dahil uygulama klasörünün tamamı.
-Type: filesandordirs; Name: "{app}"
+; Yalnızca programın kendi klasörleri silinir (Python çalışırken oluşan dosyalar dahil).
+; Kullanıcı kurulum için dolu bir klasör seçmiş olabilir; {app} ancak boşsa kaldırılır.
+Type: filesandordirs; Name: "{app}\python"
+Type: filesandordirs; Name: "{app}\ffmpeg"
+Type: dirifempty; Name: "{app}"
 
 [Code]
 const

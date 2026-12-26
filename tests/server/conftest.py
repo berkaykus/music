@@ -13,12 +13,17 @@ sys.path.insert(0, str(Path(__file__).parent))
 from server_helpers import local_client, wait_for
 from stub_engine import StubEngine
 
+from stemlab import paths
 from stemlab.server.app import create_app
 
 
 @pytest.fixture(autouse=True)
 def isolated_home(tmp_path_factory, monkeypatch) -> Path:
     """Testler geliştiricinin gerçek model, günlük ve NVIDIA paketi klasörlerine dokunmasın."""
+    # ffmpeg gerçek kullanıcı klasöründe duruyor olabilir (Windows kurulumu): yerini koru.
+    tool = Path(paths.ffmpeg_exe())
+    if tool.is_file():
+        monkeypatch.setenv("STEMLAB_FFMPEG_DIR", str(tool.parent))
     home = tmp_path_factory.mktemp("home")
     monkeypatch.setenv("STEMLAB_HOME", str(home))
     for name in ("STEMLAB_MODELS", "STEMLAB_DATA", "STEMLAB_DEV_CORS"):

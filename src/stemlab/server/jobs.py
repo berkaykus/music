@@ -42,6 +42,7 @@ from .schemas import (
     StemOut,
     StoredJob,
     finite,
+    with_stem_labels,
 )
 from .storage import STEM_NAME_RE, Storage, safe_base_name
 
@@ -131,6 +132,10 @@ class JobManager:
     def get(self, job_id: str) -> JobEntry | None:
         with self._lock:
             return self._jobs.get(job_id)
+
+    def is_busy(self) -> bool:
+        with self._lock:
+            return bool(self._queue) or self._current is not None
 
     def snapshot(self, entry: JobEntry) -> Job:
         with self._lock:
@@ -406,7 +411,7 @@ class JobManager:
             lambda f: report(_ENGINE_SHARE + (1 - _ENGINE_SHARE) * f, "finalize", message),
             self.engine.peaks,
         )
-        warnings = list(result.warnings)
+        warnings = [with_stem_labels(w) for w in result.warnings]
         for name in failures:
             label = "Özgün kayıt" if name == SOURCE_PREVIEW else STEM_LABELS.get(name, name)
             warnings.append(f"{label} için dinleme önizlemesi hazırlanamadı.")

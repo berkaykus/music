@@ -32,6 +32,8 @@ class StubEngine:
         self.export_error: BaseException | None = None
         self.export_gate: threading.Event | None = None
         self.export_started = threading.Event()
+        self.device_gate: threading.Event | None = None
+        self.device_error: BaseException | None = None
         self.after_probe = None  # yüklenen dosyanın yoluyla çağrılır
         self.peak_calls: list[tuple[str, int]] = []
         self.calls: list[str] = []
@@ -54,6 +56,10 @@ class StubEngine:
         ]
 
     def device_info(self) -> dict[str, str]:
+        if self.device_gate is not None:
+            self.device_gate.wait(60)
+        if self.device_error is not None:
+            raise self.device_error
         return {"device": "cpu", "name": "Stub CPU", "backend": "stub"}
 
     def _pause(self, seconds: float, cancel: threading.Event | None) -> None:

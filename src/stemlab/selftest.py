@@ -24,6 +24,8 @@ import numpy as np
 import soundfile as sf
 
 CLIP_NAME = "Öz Sınama Şarkısı (deneme).wav"
+# Kendi sunucumuza giden istekler sistemin vekil sunucu (proxy) ayarından geçmemeli.
+_LOCAL = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 def _request(url: str, method: str = "GET", body: dict | None = None, timeout: float = 600) -> dict:
@@ -32,7 +34,7 @@ def _request(url: str, method: str = "GET", body: dict | None = None, timeout: f
     if data is not None:
         request.add_header("Content-Type", "application/json")
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with _LOCAL.open(request, timeout=timeout) as response:
             raw = response.read()
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", "replace")
@@ -57,7 +59,7 @@ def _upload(url: str, path: Path, options: dict) -> dict:
     request = urllib.request.Request(f"{url}/api/jobs", data=b"".join(parts), method="POST")
     request.add_header("Content-Type", f"multipart/form-data; boundary={boundary}")
     try:
-        with urllib.request.urlopen(request, timeout=120) as response:
+        with _LOCAL.open(request, timeout=120) as response:
             return json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         raise RuntimeError(
@@ -118,6 +120,10 @@ def run(window, url: str, outcome: dict) -> None:
     print(f"    tarayıcı: {agent}")
 
     system = _request(f"{url}/api/system")
+    deadline = time.monotonic() + 180
+    while not system.get("ready", True) and time.monotonic() < deadline:
+        time.sleep(1.0)  # aygıt arka planda belirlenir (PyTorch yüklenir)
+        system = _request(f"{url}/api/system")
     if not system.get("desktop"):
         raise RuntimeError("sunucu masaüstü kipinde değil")
     print(
@@ -176,7 +182,7 @@ def run(window, url: str, outcome: dict) -> None:
     )
 
     request = urllib.request.Request(f"{url}/api/jobs/{job['id']}", method="DELETE")
-    with urllib.request.urlopen(request, timeout=60):
+    with _LOCAL.open(request, timeout=60):
         pass
     print("6/6 iş silindi")
     outcome["ok"] = True

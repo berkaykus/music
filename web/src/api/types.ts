@@ -71,6 +71,8 @@ export interface Health {
   device: string;
   device_name: string;
   backend: string;
+  /** false while the device is still being detected (older servers omit it) */
+  ready?: boolean;
 }
 
 export type ExportFormat = "wav" | "flac" | "aiff" | "mp3" | "m4a" | "ogg";
@@ -104,6 +106,8 @@ export interface System {
     installed: boolean;
     active: boolean;
     needs_restart: boolean;
+    /** Installed and loaded, but CUDA does not work, e.g. because of an old driver. Absent on older servers. */
+    cuda_unavailable?: boolean;
     version: string | null;
     download_mb: number;
     task: { state: "idle" | "running" | "done" | "error" | "cancelled"; progress: number; message: string };

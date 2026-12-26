@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, BeforeValidator, Field, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
 from stemlab.types import BitDepth, ExportFormat, ExportLayout
 
@@ -47,6 +47,12 @@ STEM_COLORS: dict[str, str] = {
     "backing_vocals": "#a78bfa",
 }
 FALLBACK_COLOR = "#cbd5e1"
+
+
+def with_stem_labels(message: str) -> str:
+    """Motorun ``vocals: …`` diye başlayan iletisini ``Vokal: …`` yapar."""
+    name, separator, rest = message.partition(": ")
+    return f"{STEM_LABELS[name]}: {rest}" if separator and name in STEM_LABELS else message
 
 
 def finite(value: float, limit: float = 300.0) -> float:
@@ -137,6 +143,7 @@ class HealthOut(BaseModel):
     device: str
     device_name: str
     backend: str
+    ready: bool  # aygıt bilgisi belirlendi mi; false iken device geçici olarak "cpu"dur
 
 
 class PathsOut(BaseModel):
@@ -158,12 +165,17 @@ class GpuTaskOut(BaseModel):
 
 
 class GpuPackOut(BaseModel):
+    """``gpu_pack.GpuPackStatus`` alanları + ``task``; oraya eklenen alanlar aynen geçer."""
+
+    model_config = ConfigDict(extra="allow")
+
     supported: bool
     nvidia_detected: bool
     gpu_name: str | None
     installed: bool
     active: bool
     needs_restart: bool
+    cuda_unavailable: bool = False
     version: str | None
     download_mb: int
     task: GpuTaskOut
@@ -175,6 +187,7 @@ class SystemOut(BaseModel):
     device: str
     device_name: str
     backend: str
+    ready: bool  # aygıt bilgisi belirlendi mi; false iken device geçici olarak "cpu"dur
     paths: PathsOut
     disk: DiskOut
     gpu_pack: GpuPackOut

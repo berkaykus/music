@@ -88,7 +88,7 @@ function GpuPack({ system }: { system: System }) {
             <p className="muted">{t.gpu.background}</p>
           </>
         ) : (
-          <p role="status"><strong>{removed && state === "active" ? t.gpu.removedUntilRestart : t.gpu.states[state](card)}</strong></p>
+          <p role="status"><strong>{removed && (state === "active" || state === "unusable") ? t.gpu.removedUntilRestart : t.gpu.states[state](card)}</strong></p>
         )}
         {state === "error" && <p className="error-box server-text">{pack.task.message || t.failed.unknown}</p>}
         {state === "available" && pack.task.state === "cancelled" && <p className="muted">{t.gpu.cancelled}</p>}

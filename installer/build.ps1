@@ -67,8 +67,8 @@ Step "Paketler (kilitli surumler, CPU PyTorch)"
 Push-Location $Repo
 try {
     $req = Join-Path $Build 'requirements.txt'
-    Invoke-Checked 'uv' @('export', '--locked', '--extra', 'cpu', '--extra', 'desktop', '--no-emit-project', '--no-hashes', '--python', '3.12', '-o', $req)
-    Invoke-Checked 'uv' @('pip', 'install', '--python', $Python, '--break-system-packages', '-r', $req)
+    Invoke-Checked 'uv' @('export', '--quiet', '--locked', '--extra', 'cpu', '--extra', 'desktop', '--no-emit-project', '--no-hashes', '--python', '3.12', '-o', $req)
+    Invoke-Checked 'uv' @('pip', 'install', '--quiet', '--python', $Python, '--break-system-packages', '-r', $req)
     Invoke-Checked 'uv' @('build', '--wheel', '--out-dir', (Join-Path $Build 'wheel'))
     $wheel = Get-ChildItem -Path (Join-Path $Build 'wheel') -Filter 'stemlab-*.whl' | Select-Object -First 1
     Invoke-Checked 'uv' @('pip', 'install', '--python', $Python, '--break-system-packages', '--no-deps', $wheel.FullName)
@@ -107,43 +107,55 @@ foreach ($dll in $runtime) {
 Write-Host "Uygulama klasoru: $before MB -> $(Get-FolderMB $App) MB"
 
 # --- 4. ffmpeg -------------------------------------------------------------
-Step "ffmpeg (LGPL derlemesi)"
-$headers = @{ 'User-Agent' = 'stemlab-build' }
-if ($env:GITHUB_TOKEN) { $headers['Authorization'] = "Bearer $env:GITHUB_TOKEN" }
-$release = Invoke-RestMethod -Uri 'https://api.github.com/repos/BtbN/FFmpeg-Builds/releases/latest' -Headers $headers
-$asset = $release.assets |
-    Where-Object { $_.name -match '^ffmpeg-n(\d+)\.(\d+)-latest-win64-lgpl-\d+\.\d+\.zip$' } |
-    Sort-Object { [int]($_.name -replace '^ffmpeg-n(\d+)\.(\d+).*$', '$1') * 100 + [int]($_.name -replace '^ffmpeg-n(\d+)\.(\d+).*$', '$2') } -Descending |
-    Select-Object -First 1
-if (-not $asset) {
-    $asset = $release.assets | Where-Object { $_.name -eq 'ffmpeg-master-latest-win64-lgpl.zip' } | Select-Object -First 1
-}
-if (-not $asset) { throw "Uygun ffmpeg paketi bulunamadi." }
-Write-Host "ffmpeg paketi: $($asset.name)"
+Step "ffmpeg (LGPL, paylasimli kitaplikli derleme)"
+# BtbN derlemeleri: en yeni iki kararli dal "latest" surumunde tutulur. Paylasimli (shared)
+# derleme hem daha kucuktur hem de LGPL kosullarina (kitapliklarin degistirilebilmesi) uyar.
+$ffBase = 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest'
+$ffNames = @(
+    'ffmpeg-n8.1-latest-win64-lgpl-shared-8.1.zip',
+    'ffmpeg-n8.0-latest-win64-lgpl-shared-8.0.zip',
+    'ffmpeg-n7.1-latest-win64-lgpl-shared-7.1.zip',
+    'ffmpeg-master-latest-win64-lgpl-shared.zip'
+)
 $zip = Join-Path $Build 'ffmpeg.zip'
-Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip -UseBasicParsing
+$ffName = $null
+foreach ($name in $ffNames) {
+    try {
+        Invoke-WebRequest -Uri "$ffBase/$name" -OutFile $zip -UseBasicParsing
+        $ffName = $name
+        break
+    } catch {
+        Write-Host "  $name indirilemedi: $($_.Exception.Message)"
+    }
+}
+if (-not $ffName) { throw "Uygun ffmpeg paketi indirilemedi." }
+Write-Host "ffmpeg paketi: $ffName"
 $unpacked = Join-Path $Build 'ffmpeg-unpacked'
 Expand-Archive -Path $zip -DestinationPath $unpacked
 $ffDir = Join-Path $App 'ffmpeg'
 New-Item -ItemType Directory -Force -Path $ffDir | Out-Null
-foreach ($name in @('ffmpeg.exe', 'ffprobe.exe')) {
-    $exe = Get-ChildItem -Path $unpacked -Recurse -Filter $name | Select-Object -First 1
-    if (-not $exe) { throw "$name ffmpeg paketinde bulunamadi." }
-    Copy-Item $exe.FullName (Join-Path $ffDir $name)
-}
+$ffBin = Get-ChildItem -Path $unpacked -Recurse -Filter 'ffmpeg.exe' | Select-Object -First 1
+if (-not $ffBin) { throw "ffmpeg.exe ffmpeg paketinde bulunamadi." }
+Get-ChildItem -Path $ffBin.DirectoryName -File |
+    Where-Object { $_.Name -ne 'ffplay.exe' } |
+    ForEach-Object { Copy-Item $_.FullName (Join-Path $ffDir $_.Name) }
+if (-not (Test-Path (Join-Path $ffDir 'ffprobe.exe'))) { throw "ffprobe.exe ffmpeg paketinde bulunamadi." }
 $license = Get-ChildItem -Path $unpacked -Recurse -Filter 'LICENSE*' | Select-Object -First 1
 if ($license) { Copy-Item $license.FullName (Join-Path $ffDir 'LICENSE.txt') }
 Set-Content -Path (Join-Path $ffDir 'KAYNAK.txt') -Encoding UTF8 -Value @"
-Bu klasordeki ffmpeg.exe ve ffprobe.exe, FFmpeg projesinin LGPL lisansli derlemesidir.
-Paket: $($asset.name)
+Bu klasordeki ffmpeg.exe, ffprobe.exe ve *.dll dosyalari FFmpeg projesinin LGPL lisansli,
+paylasimli kitaplikli derlemesidir; degistirilmeden dagitilmaktadir.
+Paket: $ffName
 Derleme kaynagi: https://github.com/BtbN/FFmpeg-Builds
 FFmpeg kaynak kodu: https://ffmpeg.org/download.html
 "@
 Remove-Item -Recurse -Force $unpacked, $zip
 $encoders = & (Join-Path $ffDir 'ffmpeg.exe') -hide_banner -encoders | Out-String
+if ($LASTEXITCODE -ne 0) { throw "ffmpeg calismadi (cikis kodu $LASTEXITCODE)." }
 foreach ($needed in @('libmp3lame', 'libvorbis', ' aac ', ' flac ')) {
     if ($encoders -notmatch [regex]::Escape($needed)) { throw "ffmpeg derlemesinde '$needed' kodlayicisi yok." }
 }
+Write-Host "ffmpeg klasoru: $(Get-FolderMB $ffDir) MB"
 
 # --- 5. WebView2 kurucusu --------------------------------------------------
 Step "Edge WebView2 kurucusu"
@@ -163,7 +175,9 @@ Invoke-Checked (Join-Path $App 'stemlab-cli.exe') @('--version')
 
 # --- 7. Onbellek ve bildirimler --------------------------------------------
 Step "Python dosyalari onceden derleniyor"
-& $Python -I -m compileall -q -j 0 (Join-Path $App 'python\Lib') | Out-Null
+# Kurulum programi dosya saatlerini yuvarlar; saat yerine icerik ozetine dayali, denetimsiz
+# onbellek dosyalari kullanilir ki ilk acilista yeniden derleme olmasin.
+& $Python -I -m compileall -q -j 0 --invalidation-mode unchecked-hash (Join-Path $App 'python\Lib') | Out-Null
 Set-Content -Path (Join-Path $App 'surum.txt') -Encoding ASCII -Value $Version
 Set-Content -Path (Join-Path $App 'LISANSLAR.txt') -Encoding UTF8 -Value @"
 stemlab $Version

@@ -19,7 +19,7 @@ import {
 } from "../lib/export-rules";
 import { bytes, clock, db, errorText, khz } from "../lib/format";
 import { useLeaveWarning, useNow } from "../lib/hooks";
-import { exportToFolder, lastFolder, pickFolder, saveBlob } from "../lib/save";
+import { NO_DIALOG, exportToFolder, lastFolder, pickFolder, saveBlob } from "../lib/save";
 import { useSystem } from "../lib/system";
 import { t } from "../strings";
 import { OpenFolderButton, Warnings } from "./SaveNotice";
@@ -77,12 +77,12 @@ export function ExportDialog({ job, levels, onClose }: { job: Job; levels: Recor
     .filter((s) => !s.silent && (!multi || childrenOf(stems, s.name).length === 0))
     .map((s) => s.name);
 
-  async function choosePath(): Promise<string | null> {
+  async function choosePath(): Promise<string | null | typeof NO_DIALOG> {
     setError(null);
     setPhase({ kind: "picking" });
     try {
       const path = await pickFolder();
-      if (path) setFolder(path);
+      if (path && path !== NO_DIALOG) setFolder(path);
       return path;
     } catch (e) {
       setError(errorText(e));
@@ -94,6 +94,7 @@ export function ExportDialog({ job, levels, onClose }: { job: Job; levels: Recor
 
   async function submitToFolder() {
     const target = folder ?? (await choosePath());
+    if (target === NO_DIALOG) return submit();
     if (!target) return;
     setError(null);
     setPhase({ kind: "busy", since: Date.now(), received: null });
@@ -236,7 +237,9 @@ export function ExportDialog({ job, levels, onClose }: { job: Job; levels: Recor
           <div className="target">
             <span className="field-label">{t.export.folder}</span>
             <span className={folder ? "path" : "muted"}>{folder ?? t.export.noFolder}</span>
-            <button type="button" className="button small" disabled={busy} onClick={() => void choosePath()}>
+            <button type="button" className="button small" disabled={busy} onClick={async () => {
+                if ((await choosePath()) === NO_DIALOG) setError(t.export.noDialog);
+              }}>
               {folder ? t.export.changeFolder : t.export.pickFolder}
             </button>
           </div>

@@ -61,9 +61,16 @@ $clipDir = Join-Path $OutDir 'Deneme Klasoru'
 New-Item -ItemType Directory -Force -Path $clipDir | Out-Null
 $clip = Join-Path $clipDir 'deneme.wav'
 Invoke-Checked (Join-Path $AppDir 'ffmpeg\ffmpeg.exe') @('-v', 'error', '-y', '-f', 'lavfi', '-i', 'sine=frequency=220:duration=8', '-ac', '2', '-ar', '44100', $clip)
-Invoke-Checked $Cli @('separate', $clip, '-o', (Join-Path $clipDir 'cikti'), '--preset', 'fast', '--format', 'wav', '--bit-depth', '24')
+# Goreli yollar kullanicinin bulundugu klasore gore cozulmeli (kurulum klasorune gore degil).
+Push-Location $clipDir
+try {
+    Invoke-Checked $Cli @('separate', 'deneme.wav', '-o', 'cikti', '--preset', 'fast', '--format', 'wav', '--bit-depth', '24')
+} finally {
+    Pop-Location
+}
 $written = @(Get-ChildItem (Join-Path $clipDir 'cikti') -Filter '*.wav')
-Assert ($written.Count -eq 6) "6 kanal dosyasi yazildi ($($written.Count))"
+Assert ($written.Count -eq 6) "6 kanal dosyasi goreli yolla dogru klasore yazildi ($($written.Count))"
+Assert (-not (Test-Path (Join-Path $AppDir 'cikti'))) "kurulum klasorune dosya yazilmadi"
 
 Step "Sunucu uzerinden: Hizli on ayar + tum disa aktarma bicimleri"
 Invoke-Checked $Py @('-I', (Join-Path $Repo 'scripts\smoke_server.py'), '--preset', 'fast', '--formats')
@@ -87,11 +94,28 @@ if (-not $NoGui) {
 if ($GpuPack) {
     Step "NVIDIA hizlandirma paketi (indir, etkinlestir, ekran karti yokken islemciye dus)"
     Invoke-Checked $Py @('-I', '-c', "from stemlab import gpu_pack; raise SystemExit(gpu_pack.main(['install']))")
-    Invoke-Checked $Py @('-I', '-c', "import stemlab, torch; from stemlab import gpu_pack; s = gpu_pack.status(); print(torch.__version__, torch.__file__, s); assert '+cu' in torch.__version__, torch.__version__; assert s.installed")
+    Invoke-Checked $Py @('-I', '-c', "import stemlab, torch; from stemlab import gpu_pack; s = gpu_pack.status(); print(torch.__version__, torch.__file__, s); assert '+cu' in torch.__version__, torch.__version__; assert s.installed; assert gpu_pack.ensure_usable()")
     Invoke-Checked $Py @('-I', (Join-Path $Repo 'scripts\smoke_server.py'), '--preset', 'fast')
     Invoke-Checked $Py @('-I', '-c', "from stemlab import gpu_pack; raise SystemExit(gpu_pack.main(['remove']))")
     Invoke-Checked $Py @('-I', '-c', "import stemlab, torch; assert '+cu' not in torch.__version__, torch.__version__; print('paket kaldirildi, torch', torch.__version__)")
+    $packRoot = Join-Path $(if ($env:STEMLAB_HOME) { $env:STEMLAB_HOME } else { Join-Path $env:LOCALAPPDATA 'stemlab' }) 'gpu-pack'
+    Assert (-not (Test-Path $packRoot)) "paket klasoru silindi"
+    $leftover = @(Get-ChildItem $env:TEMP -Filter 'pip-*' -ErrorAction SilentlyContinue)
+    Assert ($leftover.Count -eq 0) "gecici klasorde pip kalintisi yok ($($leftover.Count))"
 }
+
+Step "Uzerine kurma (surum yukseltme): eski dosyalar temizlenmeli, kullanicinin dosyalari kalmali"
+$stale = Join-Path $AppDir 'python\Lib\site-packages\eski_surumden_kalan.py'
+Set-Content -Path $stale -Value 'x = 1' -Encoding ASCII
+$mine = Join-Path $AppDir 'kullanicinin dosyasi.txt'
+Set-Content -Path $mine -Value 'dokunma' -Encoding ASCII
+$again = Start-Process -FilePath $Setup -Wait -PassThru -ArgumentList @(
+    '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', "/LOG=$OutDir\upgrade.log")
+Assert ($again.ExitCode -eq 0) "uzerine kurulum cikis kodu 0 ($($again.ExitCode))"
+Assert (-not (Test-Path $stale)) "eski surumden kalan dosya silindi"
+Assert (Test-Path $mine) "kullanicinin kurulum klasorundeki dosyasi yerinde"
+Invoke-Checked $Cli @('--version')
+Invoke-Checked $Py @('-I', (Join-Path $Repo 'scripts\smoke_server.py'), '--preset', 'fast')
 
 if ($KeepInstalled) { Write-Host ""; Write-Host "KURULUM SINAMASI BASARILI (program kurulu birakildi)" -ForegroundColor Green; return }
 
@@ -100,8 +124,10 @@ $dataRoot = if ($env:STEMLAB_HOME) { $env:STEMLAB_HOME } else { Join-Path $env:L
 $uninstall = Start-Process -FilePath (Join-Path $AppDir 'unins000.exe') -Wait -PassThru -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART')
 Assert ($uninstall.ExitCode -eq 0) "kaldirma cikis kodu 0 ($($uninstall.ExitCode))"
 $deadline = (Get-Date).AddSeconds(90)
-while ((Test-Path $AppDir) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 2 }
-Assert (-not (Test-Path $AppDir)) "uygulama klasoru silindi"
+while ((Test-Path (Join-Path $AppDir 'python')) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 2 }
+Assert (-not (Test-Path (Join-Path $AppDir 'python'))) "program dosyalari silindi"
+Assert (Test-Path $mine) "kaldirma kullanicinin kurulum klasorundeki dosyasina dokunmadi"
+Remove-Item -Force $mine
 foreach ($shortcut in $Shortcuts) { Assert (-not (Test-Path $shortcut)) "kisayol silindi: $shortcut" }
 Assert (-not (Test-Path $UninstallKey)) "Program Ekle/Kaldir kaydi silindi"
 Assert (Test-Path $dataRoot) "kullanici verisi yerinde birakildi: $dataRoot"

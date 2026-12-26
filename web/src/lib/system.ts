@@ -27,6 +27,11 @@ export function refreshSystem(): Promise<void> {
   return asking;
 }
 
+/** The folder routes are gone, so this is an ordinary browser page after all. */
+export function leaveDesktopMode() {
+  if (current?.desktop) setSystem({ ...current, desktop: false });
+}
+
 const subscribe = (listener: () => void) => {
   listeners.add(listener);
   return () => void listeners.delete(listener);
@@ -34,11 +39,12 @@ const subscribe = (listener: () => void) => {
 
 export const useSystem = () => useSyncExternalStore(subscribe, () => current);
 
-export type GpuState = "installing" | "active" | "restart" | "unsupported" | "error" | "no-card" | "available";
+export type GpuState = "installing" | "unusable" | "active" | "restart" | "unsupported" | "error" | "no-card" | "available";
 
 /** The one thing to tell the user about the pack, from the flags the server reports. */
 export function gpuState({ gpu_pack: g }: System): GpuState {
   if (g.task.state === "running") return "installing";
+  if (g.cuda_unavailable) return "unusable";
   if (g.active) return "active";
   if (g.needs_restart) return "restart";
   if (!g.supported) return "unsupported";

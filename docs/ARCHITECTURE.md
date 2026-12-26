@@ -138,8 +138,16 @@ hihat=Hi-hat, ride=Ride, crash=Crash, lead_vocals=Ana vokal, backing_vocals=Geri
 
 ### Sistem ve masaüstü uç noktaları
 
-`create_app(engine=None, data_dir=None, desktop=None)`: `desktop` bir
-`DesktopBridge` (bkz. `types.py`) ise sunucu masaüstü kipindedir.
+`create_app(engine=None, data_dir=None, desktop=None, bind_host="127.0.0.1")`:
+`desktop` bir `DesktopBridge` (bkz. `types.py`) ise ve köprü kullanılabilir
+durumdaysa (`available`; her istekte yeniden bakılır) sunucu masaüstü kipindedir.
+Pencere açılamayıp arayüz tarayıcıda gösterildiğinde `available` yanlıştır; arayüz
+olağan tarayıcı indirmesine döner. Başlatıcı, süren iş olup olmadığını
+`app.state.is_busy()` ile süreç içinden sorar (kapatma onayı için).
+
+Sunucu yanıtları `Content-Security-Policy: frame-ancestors 'none'` ve
+`X-Frame-Options: DENY` başlıklarını taşır; arayüz başka bir sayfanın içine
+gömülemez.
 
 **Güvenlik:** sunucu yalnızca kendi adresine gelen istekleri kabul eder. `Host`
 başlığı `127.0.0.1:<kapı>` / `localhost:<kapı>` / `[::1]:<kapı>` değilse ya da
@@ -166,18 +174,31 @@ JSON dizisi biçiminde Türkçe iletiler.
 // System
 {
   "version": "0.1.0",
-  "desktop": true,                      // masaüstü penceresinde mi çalışıyor
+  "ready": true,                        // aygıt belirlendi mi (PyTorch arka planda yüklenir)
+  "desktop": true,                      // yerel pencere kullanılabilir mi
   "device": "cpu", "device_name": "…", "backend": "audio-separator",
   "paths": {"data": "C:\\…\\data", "models": "…", "logs": "…"},
   "disk": {"jobs_bytes": 0, "models_bytes": 0, "free_bytes": 0},
   "gpu_pack": {
     "supported": true, "nvidia_detected": true, "gpu_name": "NVIDIA GeForce RTX 4070",
-    "installed": false, "active": false, "needs_restart": false, "version": null,
+    "installed": false, "active": false, "needs_restart": false,
+    "cuda_unavailable": false,          // paket yüklü ama ekran kartı kullanılamıyor (sürücü eski)
+    "version": null,
     "download_mb": 2600,
     "task": {"state": "idle|running|done|error|cancelled", "progress": 0.0, "message": ""}
   }
 }
 ```
+
+`GET /api/health` de `ready` alanını taşır ve PyTorch'un yüklenmesini beklemez;
+`ready` yanlışken `device` geçici olarak `"cpu"`, `device_name` "Aygıt belirleniyor…"
+olur.
+
+**NVIDIA hızlandırma paketi** (`gpu_pack.py`): kurulum programı işlemci sürümüyle
+gelir; paket `%LOCALAPPDATA%\stemlab\gpu-pack` altına kurulur. Her kurulum yeni bir
+`p-<kimlik>` klasörüne yapılır, en sonda işaret dosyası ona çevrilir; geçerli
+olmayan klasörler bir sonraki açılışta silinir. Açılışta paket ayrı bir süreçte
+denenir, çalışmıyorsa devre dışı bırakılır ve program işlemciyle sürer.
 
 Sunucu ayrıca `web/dist` klasörünü `/` altında sunar (SPA; bilinmeyen yollar
 `index.html` döner). Geliştirmede Vite `/api` isteklerini `http://127.0.0.1:8000`

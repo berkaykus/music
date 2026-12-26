@@ -9,13 +9,13 @@ import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import Generic, TypeVar
+from typing import Any, Generic, TypeVar
 
 from fastapi import APIRouter, HTTPException
 
 from stemlab import __version__, gpu_pack, paths
-from stemlab.types import Engine
 
+from .device import DeviceProbe
 from .schemas import DiskOut, GpuPackOut, GpuTaskOut, PathsOut, SystemOut
 
 log = logging.getLogger("stemlab.server")
@@ -97,6 +97,30 @@ def folder_size(folder: Path) -> int:
     return total
 
 
+def _pack_status() -> dict[str, Any]:
+    try:
+        return gpu_pack.status().to_dict()
+    except Exception:  # sistem bilgisi paketin durumuna bağlı kalmasın
+        log.exception("NVIDIA paketinin durumu okunamadı")
+        return {
+            "supported": False,
+            "nvidia_detected": False,
+            "gpu_name": None,
+            "installed": False,
+            "active": False,
+            "needs_restart": False,
+            "version": None,
+            "download_mb": gpu_pack.DOWNLOAD_MB,
+        }
+
+
+def _free_bytes(folder: Path) -> int:
+    try:
+        return shutil.disk_usage(folder).free
+    except OSError:
+        return 0
+
+
 class PackBusyError(Exception):
     pass
 
@@ -105,13 +129,17 @@ class GpuPackTask:
     """Paket kurulumu: aynı anda tek işlem, kendi iş parçacığında, istekten bağımsız."""
 
     def __init__(self) -> None:
-        self.status = Cached(gpu_pack.status, GPU_STATUS_TTL)
+        self.status = Cached(_pack_status, GPU_STATUS_TTL)
         self._lock = threading.Lock()
         self._busy = False
         self._cancel = threading.Event()
         self._thread: threading.Thread | None = None
         self._cleanup: threading.Thread | None = None
         self._task = GpuTaskOut()
+
+    def is_busy(self) -> bool:
+        with self._lock:
+            return self._busy
 
     def snapshot(self) -> GpuTaskOut:
         with self._lock:
@@ -214,30 +242,35 @@ def system_folders(data: Path) -> dict[str, Path]:
 
 
 def build_system_router(
-    engine: Engine, data: Path, jobs: Path, task: GpuPackTask, desktop: bool
+    device: DeviceProbe, data: Path, jobs: Path, task: GpuPackTask, desktop: Callable[[], bool]
 ) -> APIRouter:
     router = APIRouter(prefix="/api/system")
     folders = system_folders(data)
     sizes = Cached(lambda: (folder_size(jobs), folder_size(folders["models"])), SIZE_TTL)
 
     def system() -> SystemOut:
-        info = engine.device_info()
+        info = device.state
         jobs_bytes, models_bytes = sizes.get()
         # Görev durumdan önce okunur: "done" görülüyorsa durum da kurulumdan sonrakidir.
         current = task.snapshot()
+        pack = task.status.get()
+        if not info.ready:
+            # torch o an yükleniyor olabilir; CUDA hakkında henüz hüküm verilemez.
+            pack = {**pack, "needs_restart": False, "cuda_unavailable": False}
         return SystemOut(
             version=__version__,
-            desktop=desktop,
-            device=info.get("device", ""),
-            device_name=info.get("name", ""),
-            backend=info.get("backend", ""),
+            desktop=desktop(),
+            device=info.device,
+            device_name=info.name,
+            backend=info.backend,
+            ready=info.ready,
             paths=PathsOut(**{name: str(path) for name, path in folders.items()}),
             disk=DiskOut(
                 jobs_bytes=jobs_bytes,
                 models_bytes=models_bytes,
-                free_bytes=shutil.disk_usage(data).free,
+                free_bytes=_free_bytes(data),
             ),
-            gpu_pack=GpuPackOut(**task.status.get().to_dict(), task=current),
+            gpu_pack=GpuPackOut(**pack, task=current),
         )
 
     @router.get("")

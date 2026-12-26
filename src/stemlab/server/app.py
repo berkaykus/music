@@ -24,9 +24,10 @@ from pydantic import ValidationError
 from stemlab import __version__, paths
 from stemlab.types import DesktopBridge, Engine, ExportFormat
 
+from .device import DeviceProbe
 from .exports import run_export
 from .folders import DesktopFolders, export_to_folder
-from .guard import LocalRequestGuard
+from .guard import LocalRequestGuard, NoFraming
 from .jobs import JobEntry, JobManager, MissingFileError
 from .previews import SOURCE_PREVIEW
 from .schemas import (
@@ -120,12 +121,16 @@ def create_app(
     storage = Storage(Path(data_dir) if data_dir else paths.data_dir())
     manager = JobManager(engine, storage)
     gpu_task = GpuPackTask()
+    # torch yüklenince paketin durumu (etkin mi) değişmiş olabilir.
+    device = DeviceProbe(engine, on_ready=gpu_task.status.invalidate)
+    folders = DesktopFolders(desktop) if desktop is not None else None
     max_upload = int(float(os.environ.get("STEMLAB_MAX_UPLOAD_MB") or 1024) * 1024 * 1024)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await run_in_threadpool(manager.start)
         gpu_task.start_cleanup()
+        device.start()
         try:
             yield
         finally:
@@ -141,6 +146,13 @@ def create_app(
         openapi_url="/api/openapi.json",
     )
     app.state.jobs = manager
+
+    def is_busy() -> bool:
+        """Pencere kapatılırken sorulur; süreç içinden, herhangi bir iş parçacığından."""
+        exporting = folders is not None and folders.is_exporting()
+        return exporting or manager.is_busy() or gpu_task.is_busy()
+
+    app.state.is_busy = is_busy
     dev = os.environ.get("STEMLAB_DEV_CORS") == "1"
     if dev:
         app.add_middleware(
@@ -157,6 +169,7 @@ def create_app(
         )
     # Son eklenen en dıştadır: denetim her şeyden önce çalışır.
     app.add_middleware(LocalRequestGuard, bind_host=bind_host, allow_dev_origins=dev)
+    app.add_middleware(NoFraming)
     _add_error_handlers(app)
 
     def preview(job: Job, name: str) -> FileResponse:
@@ -180,13 +193,14 @@ def create_app(
 
     # -- genel --------------------------------------------------------------------
     @app.get("/api/health")
-    def health() -> HealthOut:
-        info = engine.device_info()
+    async def health() -> HealthOut:
+        info = device.state
         return HealthOut(
             version=__version__,
-            device=info.get("device", ""),
-            device_name=info.get("name", ""),
-            backend=info.get("backend", ""),
+            device=info.device,
+            device_name=info.name,
+            backend=info.backend,
+            ready=info.ready,
         )
 
     @app.get("/api/presets")
@@ -287,32 +301,38 @@ def create_app(
     # -- sistem ve masaüstü -----------------------------------------------------------
     app.include_router(
         build_system_router(
-            engine, storage.root, storage.jobs, gpu_task, desktop=desktop is not None
+            device,
+            storage.root,
+            storage.jobs,
+            gpu_task,
+            desktop=lambda: folders is not None and folders.available,
         )
     )
-    if desktop is not None:  # köprü yoksa bu yollar yoktur (404)
-        folders = DesktopFolders(desktop)
+    if folders is not None:  # köprü yoksa bu yollar yoktur (404)
+        needs_window = [Depends(folders.require_window)]
 
-        @app.post("/api/system/pick-folder")
+        @app.post("/api/system/pick-folder", dependencies=needs_window)
         async def pick_folder() -> PickedFolderOut:
             chosen = await folders.pick()
             return PickedFolderOut(path=None if chosen is None else str(chosen))
 
         @app.post("/api/system/open-folder", status_code=204)
         def open_folder(body: OpenFolderRequest) -> Response:
-            if body.which is not None:
+            if body.which is not None:  # pencere olmasa da (tarayıcı kipi) açılabilir
                 target = system_folders(storage.root)[body.which]
                 target.mkdir(parents=True, exist_ok=True)
             else:
+                folders.require_window()
                 target = folders.require_picked(body.path or "")
             folders.open(target)
             return Response(status_code=204)
 
-        @app.post("/api/jobs/{job_id}/export-to-folder")
+        @app.post("/api/jobs/{job_id}/export-to-folder", dependencies=needs_window)
         def export_job_to_folder(job: DoneJob, body: FolderExportRequest) -> FolderExportOut:
             folder = folders.require_picked(body.folder)
             try:
-                return export_to_folder(engine, storage, job, folder, body)
+                with folders.exporting():
+                    return export_to_folder(engine, storage, job, folder, body)
             except HTTPException:
                 ensure_not_deleted(job)
                 raise

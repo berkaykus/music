@@ -130,13 +130,22 @@ jobs:
         run: |
           $version = (Get-Content build\app\surum.txt | Select-Object -First 1).Trim()
           $tag = "v$version"
-          cmd /c "gh release view $tag >nul 2>&1"
+          $draft = cmd /c "gh release view $tag --json isDraft --jq .isDraft 2>nul"
           if ($LASTEXITCODE -ne 0) {
             gh release create $tag --draft --title "stemlab $version" --notes-file installer\SURUM_NOTLARI.md --target $env:GITHUB_SHA
+            if ($LASTEXITCODE -ne 0) { throw "taslak sürüm oluşturulamadı" }
+            $draft = 'true'
+          }
+          if ("$draft".Trim() -ne 'true') {
+            # Yayımlanmış bir sürümün dosyaları değiştirilmez.
+            Write-Host "::notice title=sürüm::$tag yayımlanmış; dosyaları değiştirilmedi. Yeni kurulum için sürüm numarasını artırın."
+            exit 0
           }
           $files = Get-ChildItem build\installer\* | ForEach-Object { $_.FullName }
           gh release upload $tag $files --clobber
-          Write-Host "::notice title=taslak sürüm::$tag taslak sürümüne yüklendi: $((Get-ChildItem build\installer\*-setup.exe).Name), $([math]::Round((Get-ChildItem build\installer\*-setup.exe).Length / 1MB)) MB"
+          if ($LASTEXITCODE -ne 0) { throw "dosyalar yüklenemedi" }
+          $setup = Get-ChildItem build\installer\*-setup.exe | Select-Object -First 1
+          Write-Host "::notice title=taslak sürüm::$tag taslağına yüklendi - $($setup.Name) - $([math]::Round($setup.Length / 1MB)) MB"
       - name: Deneme çıktıları (ekran görüntüsü, günlükler)
         if: ${{ always() }}
         run: |

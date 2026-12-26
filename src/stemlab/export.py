@@ -78,7 +78,7 @@ def export(
                 gain = MIX_CEILING / peak
                 warnings.append(
                     f"Miks 0 dBFS'yi {audio.to_db(peak):.1f} dB aşıyordu; kırpılmaması için bütün "
-                    f"miks {audio.to_db(gain):.1f} dB kısıldı."
+                    f"miks {-audio.to_db(gain):.1f} dB kısıldı."
                 )
         _write(path, _mixdown(stems, options, gain), rate, 2, frames, options)
         written = [path]

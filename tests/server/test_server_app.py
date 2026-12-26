@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import sys
+import threading
 import types
 
 import pytest
-from server_helpers import local_client
+from server_helpers import local_client, upload, wait_for
 
 from stemlab.server import web
 from stemlab.server.app import create_app
@@ -15,12 +16,14 @@ from stemlab.types import DRUM_SUBSTEMS, MAIN_STEMS, VOCAL_SUBSTEMS
 
 
 def test_health_and_presets(client):
+    wait_for(lambda: client.get("/api/health").json()["ready"])
     assert client.get("/api/health").json() == {
         "status": "ok",
         "version": "0.1.0",
         "device": "cpu",
         "device_name": "Stub CPU",
         "backend": "stub",
+        "ready": True,
     }
     presets = client.get("/api/presets").json()
     assert set(presets[0]) == {
@@ -84,7 +87,7 @@ def test_default_engine_and_data_dir(engine, data_dir, monkeypatch):
     monkeypatch.delenv("STEMLAB_DATA", raising=False)
     monkeypatch.setenv("STEMLAB_HOME", str(data_dir))
     with local_client(create_app()) as client:
-        assert client.get("/api/health").json()["backend"] == "stub"
+        wait_for(lambda: client.get("/api/health").json()["backend"] == "stub")
     assert (data_dir / "data" / "jobs").is_dir()
 
 
@@ -102,3 +105,52 @@ def test_web_ui_lookup_order(tmp_path, monkeypatch):
         assert web.web_dist_dir() == folder
     monkeypatch.setenv("STEMLAB_WEB_DIST", str(tmp_path / "baska"))
     assert web.web_dist_dir() == root / "baska"
+
+
+def test_health_answers_before_the_device_is_known(engine, data_dir):
+    engine.device_gate = threading.Event()  # torch'un yüklenmesi sürüyor
+    with local_client(create_app(engine, data_dir)) as client:
+        for path in ("/api/health", "/api/system"):
+            body = client.get(path).json()
+            assert body["device"] == "cpu" and body["ready"] is False
+            assert body["device_name"] == "Aygıt belirleniyor…"
+        assert client.get("/api/health").json()["status"] == "ok"
+        engine.device_gate.set()
+        wait_for(lambda: client.get("/api/health").json()["ready"])
+        assert client.get("/api/system").json()["device_name"] == "Stub CPU"
+
+
+@pytest.mark.parametrize("error", [ImportError("DLL load failed"), SystemExit(1)])
+def test_broken_torch_does_not_break_health_or_system(engine, data_dir, error):
+    engine.device_error = error
+    with local_client(create_app(engine, data_dir)) as client:
+        wait_for(lambda: client.get("/api/health").json()["ready"])
+        for path in ("/api/health", "/api/system"):
+            response = client.get(path)
+            assert response.status_code == 200
+            assert response.json()["device"] == "cpu"
+            assert "PyTorch" in response.json()["device_name"]
+
+
+def test_responses_cannot_be_framed(client):
+    foreign = {"Host": "evil.example"}
+    for response in (
+        client.get("/"),
+        client.get("/api/health"),
+        client.get("/api/docs"),
+        client.get("/api/yok"),
+        client.get("/", headers=foreign),
+    ):
+        assert response.headers["content-security-policy"] == "frame-ancestors 'none'"
+        assert response.headers["x-frame-options"] == "DENY"
+
+
+def test_is_busy_follows_the_queue(engine, data_dir):
+    app = create_app(engine, data_dir)
+    with local_client(app) as client:
+        assert app.state.is_busy() is False
+        engine.gate = threading.Event()
+        upload(client)
+        assert app.state.is_busy() is True
+        engine.gate.set()
+        wait_for(lambda: not app.state.is_busy())

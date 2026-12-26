@@ -169,6 +169,11 @@ class DesktopBridge(Protocol):
     verildiğinde etkinleştirir.
     """
 
+    @property
+    def available(self) -> bool:
+        """Yerel pencere kullanılabilir mi. False ise arayüz tarayıcı indirmesine döner."""
+        ...
+
     def pick_folder(self, initial: Path | None = None) -> Path | None:
         """Yerel klasör seçme penceresini açar; kullanıcı vazgeçerse None döndürür."""
         ...

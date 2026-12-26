@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import errno
 import json
+import os
 import shutil
 import sys
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import ClassVar
@@ -18,6 +20,7 @@ from stub_engine import StubEngine
 
 from stemlab.server import exports, folders
 from stemlab.server.app import create_app
+from stemlab.server.schemas import with_stem_labels
 
 
 class FakeBridge:
@@ -28,6 +31,7 @@ class FakeBridge:
         self.initial: list[Path | None] = []
         self.opened: list[Path] = []
         self.error: Exception | None = None
+        self.available = True
 
     def pick_folder(self, initial: Path | None = None) -> Path | None:
         self.initial.append(initial)
@@ -45,10 +49,20 @@ class FakeBridge:
 
 
 class WarningEngine(StubEngine):
-    warnings: ClassVar[list[str]] = ["vocals: tepe düzeyi +1,2 dBFS, 0 dBFS üstü kırpıldı."]
+    warnings: ClassVar[list[str]] = [
+        "vocals: tepe düzeyi +1,2 dBFS, 0 dBFS üstü kırpıldı.",
+        "Miks: kısıldı.",
+    ]
 
     def export_with_warnings(self, stems, out_dir, options):
         return self.export(stems, out_dir, options), self.warnings
+
+
+def windows_error(code: int) -> OSError:
+    error = OSError(errno.EINVAL, "windows", None, code)
+    if sys.platform != "win32":
+        error.winerror = code
+    return error
 
 
 @pytest.fixture
@@ -174,6 +188,11 @@ def test_export_to_folder_never_overwrites(desktop, bridge, target, engine, data
 @pytest.mark.parametrize(
     ("error", "status", "text"),
     [
+        (OSError(errno.ENAMETOOLONG, "uzun"), 422, "daha kısa"),
+        (windows_error(206), 422, "daha kısa"),
+        (windows_error(123), 422, "daha kısa"),
+        (windows_error(3), 422, "daha kısa"),
+        (windows_error(112), 507, "yer yok"),
         (OSError(errno.ENOSPC, "dolu"), 507, "yer yok"),
         (PermissionError(errno.EACCES, "izin"), 403, "yazma izni"),
         (OSError(errno.EROFS, "salt okunur"), 403, "yazma izni"),
@@ -260,6 +279,7 @@ def test_picked_folder_matches_regardless_of_case_on_windows(desktop, bridge, ta
 
 
 def test_export_warnings(data_dir, bridge, target):
+    expected = ["Vokal: tepe düzeyi +1,2 dBFS, 0 dBFS üstü kırpıldı.", "Miks: kısıldı."]
     with local_client(create_app(WarningEngine(), data_dir, desktop=bridge)) as client:
         base = f"/api/jobs/{done_job(client)['id']}"
         for response in (
@@ -268,11 +288,77 @@ def test_export_warnings(data_dir, bridge, target):
             client.get(f"{base}/stems/vocals/download"),
         ):
             header = response.headers["x-stemlab-warnings"]
-            assert header.isascii() and json.loads(unquote(header)) == WarningEngine.warnings
+            assert header.isascii() and json.loads(unquote(header)) == expected
         folder = pick(client, bridge, target)
         body = {"folder": folder, "stems": ["vocals"]}
         result = client.post(f"{base}/export-to-folder", json=body).json()
-        assert result["warnings"] == WarningEngine.warnings
+        assert result["warnings"] == expected
+
+
+def test_stem_ids_in_messages_become_labels(client):
+    assert with_stem_labels("vocals: tepe") == "Vokal: tepe"
+    assert with_stem_labels("Vokal: tepe") == "Vokal: tepe"
+    assert with_stem_labels("Miks 0 dBFS") == "Miks 0 dBFS"
+    url = f"/api/jobs/{done_job(client)['id']}/export"
+    assert client.post(url, json={"stems": ["snare"]}).json()["detail"].endswith(": Trampet")
+
+
+def test_no_window_means_no_desktop_mode(desktop, bridge, target):
+    """Tarayıcıya düşülünce (ya da pencere kapanınca) karar her istekte yeniden verilir."""
+    job_id = done_job(desktop)["id"]
+    chosen = pick(desktop, bridge, target)
+    export_url = f"/api/jobs/{job_id}/export-to-folder"
+    bridge.available = False
+    assert desktop.get("/api/system").json()["desktop"] is False
+    for path, body in (
+        ("/api/system/pick-folder", {}),
+        ("/api/system/open-folder", {"path": chosen}),
+        (export_url, {"folder": chosen}),
+        (export_url, {}),
+    ):
+        assert desktop.post(path, json=body).status_code == 404
+    assert desktop.post("/api/system/open-folder", json={"which": "logs"}).status_code == 204
+    bridge.available = True
+    assert desktop.get("/api/system").json()["desktop"] is True
+    assert desktop.post(export_url, json={"folder": chosen}).status_code == 200
+
+
+def test_busy_during_export_to_folder(engine, data_dir, bridge, target):
+    app = create_app(engine, data_dir, desktop=bridge)
+    with local_client(app) as client, ThreadPoolExecutor(1) as pool:
+        job_id = done_job(client)["id"]
+        folder = pick(client, bridge, target)
+        wait_for(lambda: not app.state.is_busy())
+        engine.export_gate = threading.Event()
+        url = f"/api/jobs/{job_id}/export-to-folder"
+        export = pool.submit(client.post, url, json={"folder": folder})
+        assert engine.export_started.wait(30)
+        assert app.state.is_busy() is True
+        engine.export_gate.set()
+        assert export.result(60).status_code == 200
+        assert app.state.is_busy() is False
+
+
+def test_stale_temporary_folders_are_removed(desktop, bridge, target):
+    job_id = done_job(desktop)["id"]
+    folder = pick(desktop, bridge, target)
+    old = time.time() - 2 * 3600
+
+    def make(name: str, *, file_is_old: bool) -> Path:
+        path = target / name
+        path.mkdir()
+        (path / "a.wav").write_bytes(b"x")
+        if file_is_old:
+            os.utime(path / "a.wav", (old, old))
+        os.utime(path, (old, old))
+        return path
+
+    stale = make(".stemlab-0123abcd.tmp", file_is_old=True)
+    active = make(".stemlab-89abcdef.tmp", file_is_old=False)  # hâlâ yazılıyor
+    foreign = make(".stemlab-benim.tmp", file_is_old=True)
+    body = {"folder": folder, "stems": ["bass"]}
+    assert desktop.post(f"/api/jobs/{job_id}/export-to-folder", json=body).status_code == 200
+    assert not stale.exists() and active.exists() and foreign.exists()
 
 
 def test_no_warning_header_without_warnings(client):

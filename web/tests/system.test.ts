@@ -21,6 +21,9 @@ describe("gpuState", () => {
     [pack({ supported: false, nvidia_detected: false }), "unsupported"],
     [pack({ installed: true, needs_restart: true }, "done"), "restart"],
     [pack({ installed: true, active: true }, "done"), "active"],
+    [pack({ installed: true, cuda_unavailable: true }), "unusable"],
+    [pack({ installed: true, cuda_unavailable: true }, "error"), "unusable"],
+    [pack({ installed: true, cuda_unavailable: true }, "running"), "installing"],
     [pack({ installed: true, active: true }, "running"), "installing"],
     [pack({ installed: true, nvidia_detected: false }), "no-card"],
   ] as const)("%#", (system, expected) => expect(gpuState(system)).toBe(expected));

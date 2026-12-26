@@ -9,6 +9,7 @@ import logging
 import mimetypes
 import shutil
 import zipfile
+from collections.abc import Iterator
 from pathlib import Path
 from urllib.parse import quote
 
@@ -19,7 +20,7 @@ from starlette.types import Receive, Scope, Send
 from stemlab.types import Engine, ExportOptions, StemFile
 
 from .fsutil import Janitor
-from .schemas import ExportRequest, Job
+from .schemas import STEM_LABELS, ExportRequest, Job, with_stem_labels
 from .storage import Storage, safe_base_name
 
 log = logging.getLogger("stemlab.server")
@@ -63,7 +64,8 @@ def select_stems(job: Job, request: ExportRequest) -> list[str]:
         names = [s.name for s in job.stems if s.parent is None]
     unknown = [n for n in [*names, *request.gains_db] if n not in available]
     if unknown:
-        raise HTTPException(422, f"Bu işte olmayan kanal: {', '.join(dict.fromkeys(unknown))}")
+        labels = [STEM_LABELS.get(n, n) for n in dict.fromkeys(unknown)]
+        raise HTTPException(422, f"Bu işte olmayan kanal: {', '.join(labels)}")
 
     fmt = request.format
     if request.layout == "multichannel":
@@ -126,18 +128,22 @@ def write_export(
         outputs, warnings = engine.export(files, out_dir, options), []
     if not outputs:
         raise RuntimeError("motor dosya üretmedi")
-    return [Path(p) for p in outputs], list(warnings)
+    return [Path(p) for p in outputs], [with_stem_labels(w) for w in warnings]
+
+
+def os_errors(exc: BaseException | None) -> Iterator[OSError]:
+    """Hatanın kendisi ve ona yol açan işletim sistemi hataları."""
+    while exc is not None:
+        if isinstance(exc, OSError):
+            yield exc
+        exc = exc.__cause__ or exc.__context__
 
 
 def disk_is_full(exc: BaseException, folder: Path) -> bool:
     """libsndfile ve ffmpeg dolu diski ``OSError`` olarak bildirmez; o zaman boş alana bakılır."""
-    cause: BaseException | None = exc
-    while cause is not None:
-        if isinstance(cause, OSError) and (
-            cause.errno in _DISK_FULL or getattr(cause, "winerror", None) in (39, 112)
-        ):
+    for error in os_errors(exc):
+        if error.errno in _DISK_FULL or getattr(error, "winerror", None) in (39, 112):
             return True
-        cause = cause.__cause__ or cause.__context__
     if isinstance(exc, (OSError, ValueError)):
         return False
     try:

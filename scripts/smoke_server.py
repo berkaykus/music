@@ -27,7 +27,7 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
-from stemlab.selftest import _request, _upload, make_clip
+from stemlab.selftest import _LOCAL, _request, _upload, make_clip
 
 
 def free_port() -> int:
@@ -42,7 +42,7 @@ def fetch(url: str, method: str = "GET", body: dict | None = None, headers: dict
     if data is not None:
         request.add_header("Content-Type", "application/json")
     try:
-        with urllib.request.urlopen(request, timeout=900) as response:
+        with _LOCAL.open(request, timeout=900) as response:
             return response.status, dict(response.headers), response.read()
     except urllib.error.HTTPError as exc:
         return exc.code, dict(exc.headers), exc.read()

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 import time
+import types
 
 import httpx
 import pytest
@@ -25,15 +26,27 @@ class FakePack:
         self.reported = threading.Event()
         self.error: BaseException | None = None
         self.status_calls = 0
+        self.status_error: Exception | None = None
         self.installs = 0
         self.cleanups = 0
 
-    def status(self) -> gpu_pack.GpuPackStatus:
+    def status(self):
         self.status_calls += 1
-        version = "2.0" if self.installed else None
-        return gpu_pack.GpuPackStatus(
-            True, True, "NVIDIA Deneme", self.installed, False, self.installed, version, 2600
-        )
+        if self.status_error is not None:
+            raise self.status_error
+        fields = {
+            "supported": True,
+            "nvidia_detected": True,
+            "gpu_name": "NVIDIA Deneme",
+            "installed": self.installed,
+            "active": False,
+            "needs_restart": self.installed,
+            "cuda_unavailable": False,
+            "version": "2.0" if self.installed else None,
+            "download_mb": 2600,
+            "ileride_eklenen": 1,
+        }
+        return types.SimpleNamespace(to_dict=lambda: fields)
 
     def install(self, progress=None, cancel=None) -> None:
         self.installs += 1
@@ -76,7 +89,7 @@ def test_system_object(pack, client, data_dir, isolated_home):
     (models / "a.ckpt").write_bytes(b"x" * 1000)
     (data_dir / "jobs" / "aaaaaaaaaaaa" / "stems").mkdir(parents=True)
     (data_dir / "jobs" / "aaaaaaaaaaaa" / "stems" / "a.wav").write_bytes(b"x" * 500)
-    system = client.get("/api/system").json()
+    system = wait_for(lambda: (s := client.get("/api/system").json())["ready"] and s)
     assert system["disk"].pop("free_bytes") > 0
     assert system == {
         "version": "0.1.0",
@@ -84,6 +97,7 @@ def test_system_object(pack, client, data_dir, isolated_home):
         "device": "cpu",
         "device_name": "Stub CPU",
         "backend": "stub",
+        "ready": True,
         "paths": {
             "data": str(data_dir.resolve()),
             "models": str(models),
@@ -97,12 +111,40 @@ def test_system_object(pack, client, data_dir, isolated_home):
             "installed": False,
             "active": False,
             "needs_restart": False,
+            "cuda_unavailable": False,
             "version": None,
             "download_mb": 2600,
+            "ileride_eklenen": 1,  # gpu_pack'e eklenen alanlar aynen geçer
             "task": {"state": "idle", "progress": 0.0, "message": ""},
         },
     }
     wait_for(lambda: pack.cleanups == 1)
+
+
+def test_pack_status_failure_does_not_break_system(pack, client):
+    pack.status_error = OSError("nvidia-smi")
+    wait_for(lambda: client.get("/api/system").json()["ready"])
+    response = client.get("/api/system")
+    assert response.status_code == 200 and response.json()["gpu_pack"]["supported"] is False
+
+
+def test_pack_verdict_waits_for_torch(pack, engine, data_dir):
+    """torch yarı yüklüyken okunan 'yeniden başlatın' bilgisi gösterilmez."""
+    pack.installed = True
+    engine.device_gate = threading.Event()
+    with local_client(create_app(engine, data_dir)) as client:
+        assert client.get("/api/system").json()["gpu_pack"]["needs_restart"] is False
+        engine.device_gate.set()
+        wait_for(lambda: client.get("/api/system").json()["gpu_pack"]["needs_restart"])
+
+
+def test_busy_during_install(pack, engine, data_dir):
+    app = create_app(engine, data_dir)
+    with local_client(app) as client:
+        client.post(INSTALL)
+        assert app.state.is_busy() is True
+        pack.gate.set()
+        wait_for(lambda: not app.state.is_busy())
 
 
 def test_missing_models_folder(client):
@@ -110,6 +152,7 @@ def test_missing_models_folder(client):
 
 
 def test_install_and_remove(pack, client):
+    wait_for(lambda: client.get("/api/system").json()["ready"])
     started = client.post(INSTALL)
     assert started.status_code == 202
     assert started.json()["gpu_pack"]["task"]["state"] == "running"

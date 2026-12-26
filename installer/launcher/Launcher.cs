@@ -91,7 +91,11 @@ internal static class Program
 
         var info = new ProcessStartInfo(python, command.ToString());
         info.UseShellExecute = false;
+#if !CLI
+        // Komut satırında göreli dosya yolları kullanıcının bulunduğu klasöre göre çözülmelidir;
+        // çalışma klasörü yalnızca pencereli uygulamada kurulum klasörüne alınır.
         info.WorkingDirectory = root;
+#endif
         try
         {
             using (Process process = Process.Start(info))

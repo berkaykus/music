@@ -2,7 +2,7 @@ import { useState } from "react";
 import { ApiError, api } from "../api/client";
 import type { ExportRequest, FolderExport, Job, Stem } from "../api/types";
 import { errorText } from "./format";
-import { useSystem } from "./system";
+import { leaveDesktopMode, useSystem } from "./system";
 
 /** Hands a finished file to the browser's downloads. */
 export function saveBlob(blob: Blob, name: string) {
@@ -36,15 +36,26 @@ function rememberFolder(path: string | null) {
   }
 }
 
-let picking: Promise<string | null> | null = null;
+let picking: Promise<string | null | typeof NO_DIALOG> | null = null;
 
-/** Opens the native dialog. It can stay open for minutes; a second call joins the first. */
-export function pickFolder(): Promise<string | null> {
+/** The server has no native window to show a folder dialog in: files are downloaded instead. */
+export const NO_DIALOG = Symbol("no folder dialog");
+
+/**
+ * Opens the native dialog. It can stay open for minutes; a second call joins the first.
+ * Resolves with null when the user cancels it, and rejects when it could not be shown.
+ */
+export function pickFolder(): Promise<string | null | typeof NO_DIALOG> {
   picking ??= api
     .pickFolder()
     .then((path) => {
       if (path) rememberFolder(path);
       return path;
+    })
+    .catch((e: unknown): typeof NO_DIALOG => {
+      if (!(e instanceof ApiError && e.status === 404)) throw e;
+      leaveDesktopMode();
+      return NO_DIALOG;
     })
     .finally(() => (picking = null));
   return picking;
@@ -71,22 +82,25 @@ export function useStemSave(job: Job) {
   const [state, setState] = useState<StemSave | null>(null);
   const busy = state?.kind === "busy" || state?.kind === "picking";
 
+  async function download(stem: Stem) {
+    setState({ kind: "busy", stem });
+    const { blob, filename, warnings } = await api.downloadStem(job.id, stem.name);
+    const file = filename ?? `${job.title} - ${stem.name}.wav`;
+    saveBlob(blob, file);
+    setState({ kind: "done", stem, file, folder: null, warnings });
+  }
+
   async function save(stem: Stem) {
     if (busy) return;
     try {
-      if (!desktop) {
-        setState({ kind: "busy", stem });
-        const { blob, filename, warnings } = await api.downloadStem(job.id, stem.name);
-        const file = filename ?? `${job.title} - ${stem.name}.wav`;
-        saveBlob(blob, file);
-        setState({ kind: "done", stem, file, folder: null, warnings });
-        return;
-      }
+      if (!desktop) return await download(stem);
       let folder = lastFolder();
       if (!folder) {
         setState({ kind: "picking", stem });
-        folder = await pickFolder();
-        if (!folder) return setState(null);
+        const picked = await pickFolder();
+        if (picked === NO_DIALOG) return await download(stem);
+        if (!picked) return setState(null);
+        folder = picked;
       }
       setState({ kind: "busy", stem });
       const body: ExportRequest = { stems: [stem.name], layout: "separate", format: "wav", bit_depth: "24", sample_rate: null };

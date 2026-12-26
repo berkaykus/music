@@ -19,7 +19,9 @@ function useHealth() {
       const next = await api.health().catch(() => null);
       if (closed) return;
       setHealth(next);
-      timer = window.setTimeout(() => void check(), next ? 30_000 : 3000);
+      // Aygıt arka planda belirlenir; hazır olana dek sık sor.
+      const settled = next && next.ready !== false;
+      timer = window.setTimeout(() => void check(), settled ? 30_000 : 2000);
     };
     void check();
     return () => {
