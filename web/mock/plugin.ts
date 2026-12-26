@@ -21,7 +21,7 @@ const LABELS: Record<string, [string, string]> = {
   drums: ["Davul", "#fb923c"],
   bass: ["Bas", "#60a5fa"],
   guitar: ["Gitar", "#4ade80"],
-  piano: ["Piyano / Klavye", "#facc15"],
+  piano: ["Piyano", "#facc15"],
   other: ["Diğer", "#94a3b8"],
   kick: ["Kick", "#f87171"],
   snare: ["Trampet", "#fdba74"],
@@ -106,7 +106,7 @@ function queueChanged() {
 
 async function run(job: Job) {
   running = job.id;
-  Object.assign(job, { status: "running", queue_position: 0 });
+  Object.assign(job, { status: "running", queue_position: 0, started_at: new Date().toISOString() });
   const stages = STAGES.filter(([s]) => !s.startsWith("split_") || job.options[s as "split_drums" | "split_vocals"]);
   const total = stages.reduce((a, s) => a + s[2], 0);
   const started = Date.now();
@@ -140,7 +140,7 @@ function create(filename: string, options: JobOptions, created = new Date()): Jo
     id: randomBytes(6).toString("hex"),
     filename, title: filename.replace(/\.[^.]+$/, ""),
     status: "queued", progress: 0, stage: "decode", message: "Sırada bekliyor", queue_position: 1,
-    created_at: created.toISOString(), finished_at: null, options,
+    created_at: created.toISOString(), started_at: null, finished_at: null, options,
     source: { duration: SECONDS, sample_rate: RATE, channels: 2, codec: "mp3", bit_depth: null },
     stems: [], result: null, error: null,
   };
@@ -254,6 +254,10 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
   }
   if (job.status !== "done") return json(res, 409, { detail: "İş henüz tamamlanmadı." });
   if (rest === "source/audio") return sendFile(req, res, preview("source", SECONDS));
+  if (rest === "source/peaks") {
+    const points = Number(url.searchParams.get("points") ?? 1200);
+    return json(res, 200, { points, peaks: peaksOf("source", points) });
+  }
   const part = /^stems\/(\w+)\/(audio|peaks|download)$/.exec(rest);
   if (part) {
     const [, name, kind] = part as unknown as [string, string, string];

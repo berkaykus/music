@@ -23,6 +23,9 @@ from stemlab import __version__, paths
 
 WINDOW_TITLE = "stemlab"
 STATE_FILE = "app.json"
+# Sabit kapı: arayüzün tarayıcı deposu (mikser ayarları) adrese bağlıdır; kapı her
+# açılışta değişirse ayarlar kaybolur. Doluysa boş bir kapıya düşülür.
+DEFAULT_PORT = 47815
 
 
 def _redirect_output_if_windowed() -> None:
@@ -40,10 +43,41 @@ def _redirect_output_if_windowed() -> None:
     sys.stderr = stream
 
 
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
+def _pick_port(preferred: int) -> int:
+    for port in (preferred, 0):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            try:
+                sock.bind(("127.0.0.1", port))
+            except OSError:
+                continue
+            return int(sock.getsockname()[1])
+    raise RuntimeError("Boş bir ağ kapısı bulunamadı.")
+
+
+def _active_jobs(url: str) -> int:
+    """Sırada bekleyen ya da çalışan iş sayısı (öğrenilemezse 0)."""
+    try:
+        with urllib.request.urlopen(f"{url}/api/jobs", timeout=2) as response:
+            jobs = json.loads(response.read().decode("utf-8"))
+        return sum(1 for job in jobs if job.get("status") in ("queued", "running"))
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def _confirm_close(url: str) -> bool:
+    """İş sürerken pencere kapatılırsa onay ister. Kapatılabilirse True döndürür."""
+    if sys.platform != "win32" or not _active_jobs(url):
+        return True
+    import ctypes
+
+    mb_yesno, mb_icon_warning, mb_default_no, id_yes = 0x4, 0x30, 0x100, 6
+    answer = ctypes.windll.user32.MessageBoxW(  # type: ignore[attr-defined]
+        0,
+        "Bir ayırma işi sürüyor. stemlab kapatılırsa bu iş yarıda kalır.\n\nYine de kapatılsın mı?",
+        WINDOW_TITLE,
+        mb_yesno | mb_icon_warning | mb_default_no,
+    )
+    return answer == id_yes
 
 
 def _health(url: str, timeout: float = 1.0) -> dict | None:
@@ -132,6 +166,19 @@ def _open_window(url: str, self_test: bool) -> bool:
     )
     result: dict[str, object] = {}
 
+    def on_closing() -> bool | None:
+        # False döndürmek kapanışı iptal eder.
+        if self_test or _confirm_close(url):
+            return None
+        return False
+
+    window.events.closing += on_closing
+
+    # Mikser ayarları tarayıcı deposunda tutulur; kalıcı olması için özel kip kapatılır.
+    storage = paths.user_root() / "webview"
+    storage.mkdir(parents=True, exist_ok=True)
+    start_options = {"private_mode": False, "storage_path": str(storage)}
+
     def run_self_test() -> None:
         # Sayfanın gerçekten yüklendiğini doğrular, sonra pencereyi kapatır.
         try:
@@ -148,9 +195,9 @@ def _open_window(url: str, self_test: bool) -> bool:
 
     try:
         if self_test:
-            webview.start(run_self_test)
+            webview.start(run_self_test, **start_options)
         else:
-            webview.start()
+            webview.start(**start_options)
     except Exception as exc:  # noqa: BLE001
         print(f"Pencere açılamadı ({exc}); tarayıcı açılacak.")
         return False
@@ -177,7 +224,9 @@ def main(argv: list[str] | None = None) -> int:
     _redirect_output_if_windowed()
     parser = argparse.ArgumentParser(prog="stemlab-app", description="stemlab masaüstü uygulaması")
     parser.add_argument("--browser", action="store_true", help="pencere yerine tarayıcıda aç")
-    parser.add_argument("--port", type=int, default=0, help="sunucu kapısı (varsayılan: boş bir kapı)")
+    parser.add_argument(
+        "--port", type=int, default=DEFAULT_PORT, help=f"sunucu kapısı (varsayılan: {DEFAULT_PORT})"
+    )
     parser.add_argument(
         "--self-test",
         action="store_true",
@@ -195,7 +244,7 @@ def main(argv: list[str] | None = None) -> int:
             webbrowser.open(existing)
         return 0
 
-    server = _Server(args.port or _free_port())
+    server = _Server(_pick_port(0 if args.self_test else args.port))
     try:
         server.start()
     except Exception as exc:  # noqa: BLE001

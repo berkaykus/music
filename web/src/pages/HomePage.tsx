@@ -8,6 +8,8 @@ import { isActive, useJobs, useLeaveWarning } from "../lib/hooks";
 import { Link, jobUrl, navigate } from "../lib/router";
 import { t } from "../strings";
 
+const DEFAULT_PRESET = "balanced";
+
 export function HomePage({ device }: { device: string | undefined }) {
   return (
     <main className="page home">
@@ -90,9 +92,9 @@ function UploadForm({ device }: { device: string | undefined }) {
   useLeaveWarning(busy);
   useEffect(() => () => upload.current?.abort(), []);
 
-  // Default to the middle of the offered range rather than hard-coding an id.
+  // "studio" gains very little over this one for about three times the processing time.
   const preset =
-    presets?.find((p) => p.id === presetId) ?? presets?.find((p) => p.id === "balanced") ?? presets?.[0] ?? null;
+    presets?.find((p) => p.id === presetId) ?? presets?.find((p) => p.id === DEFAULT_PRESET) ?? presets?.[0] ?? null;
   const anySplit = preset && (preset.supports_drum_split || preset.supports_vocal_split);
 
   async function submit() {

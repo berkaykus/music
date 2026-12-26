@@ -43,6 +43,8 @@ export interface Job {
   message: string;
   queue_position: number;
   created_at: string;
+  /** null while the job waits in the queue. */
+  started_at: string | null;
   finished_at: string | null;
   options: JobOptions;
   source: SourceInfo | null;

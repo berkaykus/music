@@ -90,7 +90,7 @@ def test_missing_file_and_wrong_content_type(client):
 
 def test_options_optional_and_sent_as_blob(client):
     files = {"file": ("a.wav", make_wav())}
-    assert client.post("/api/jobs", files=files).json()["options"]["preset"] == "studio"
+    assert client.post("/api/jobs", files=files).json()["options"]["preset"] == "balanced"
     files["options"] = ("blob", json.dumps({"preset": "fast"}), "application/json")
     assert client.post("/api/jobs", files=files).json()["options"]["preset"] == "fast"
 

@@ -49,6 +49,7 @@ class StubEngine:
     def list_presets(self) -> list[PresetInfo]:
         return [
             PresetInfo("fast", "Hızlı", "Tek geçiş.", MAIN_STEMS, ("a",), False, False, 0.5),
+            PresetInfo("balanced", "Dengeli", "Tek geçiş.", MAIN_STEMS, ("a",), True, True, 3.0),
             PresetInfo("studio", "Stüdyo", "İki geçiş.", MAIN_STEMS, ("a", "b"), True, True, 6.0),
         ]
 

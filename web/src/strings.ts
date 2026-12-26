@@ -72,7 +72,7 @@ const tr = {
     cancel: "İptal et",
     cancelling: "İptal ediliyor…",
     reconnecting: "Bağlantı koptu, yeniden bağlanılıyor. İş sunucuda sürüyor.",
-    safe: "Bu sayfayı kapatabilirsin; iş sunucuda sürer.",
+    safe: "Bu sırada diğer işlere bakabilirsin; ayırma arka planda sürer. stemlab programı kapatılırsa iş yarıda kalır.",
     loading: "İş yükleniyor…",
   },
   failed: {
@@ -106,7 +106,7 @@ const tr = {
     noWave: "Dalga biçimi alınamadı",
     reset: "Mikseri sıfırla",
     timeline: "Zaman çizgisi",
-    originalOn: "Özgün kayıt çalıyor. Kanal ayarları şu an duyulmuyor.",
+    originalOn: "Kanal ayarları şu an duyulmuyor",
   },
   transport: {
     region: "Oynatma",

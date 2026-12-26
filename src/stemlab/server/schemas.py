@@ -17,7 +17,7 @@ STEM_LABELS: dict[str, str] = {
     "drums": "Davul",
     "bass": "Bas",
     "guitar": "Gitar",
-    "piano": "Piyano / Klavye",
+    "piano": "Piyano",
     "other": "Diğer",
     "kick": "Kick",
     "snare": "Trampet",
@@ -58,7 +58,7 @@ def finite(value: float, limit: float = 300.0) -> float:
 
 
 class JobOptions(BaseModel):
-    preset: str = "studio"
+    preset: str = "balanced"
     split_drums: bool = False
     split_vocals: bool = False
 

@@ -16,24 +16,20 @@ const SOURCE = "@source";
 const METER_FLOOR = -48;
 const IDLE: EngineState = { playing: false, starting: false, tracks: {} };
 
-/** Peaks per stem; null = still loading, empty = failed. */
+/** Peaks per stem and of the original; null = still loading, empty = failed. */
 function usePeaks(job: Job) {
   const [peaks, setPeaks] = useState<Record<string, number[]>>({});
   useEffect(() => {
     let closed = false;
-    const audible = job.stems.filter((s) => !s.silent);
-    const waiting = [...rootsOf(audible), ...audible].filter((s, i, all) => all.indexOf(s) === i);
-    // The first computation of peaks takes the server a while. Browsers open six connections per
-    // host, so only two are used here and the audio files are not held up.
-    const next = async (): Promise<void> => {
-      const stem = waiting.shift();
-      if (!stem || closed) return;
-      const p = await api.peaks(job.id, stem.name, PEAK_POINTS).catch(() => []);
-      if (!closed) setPeaks((all) => ({ ...all, [stem.name]: p }));
-      return next();
-    };
-    void next();
-    void next();
+    const load = (name: string, request: Promise<number[]>) =>
+      request
+        .catch(() => [])
+        .then((p) => {
+          if (!closed) setPeaks((all) => ({ ...all, [name]: p }));
+        });
+    void load(SOURCE, api.sourcePeaks(job.id, PEAK_POINTS));
+    for (const stem of job.stems)
+      if (!stem.silent) void load(stem.name, api.peaks(job.id, stem.name, PEAK_POINTS));
     return () => void (closed = true);
   }, [job.id, job.stems]);
   return peaks;
@@ -337,6 +333,22 @@ export function Mixer({ job, back }: { job: Job; back: ReactNode }) {
           </div>
         </div>
         <div className="tracks">
+          <div className="track original" role="group" aria-label={t.transport.original} data-quiet={!original || undefined}>
+            <div className="strip">
+              <div className="strip-head">
+                <strong>{t.transport.original}</strong>
+                <i className="meter" ref={meterRef(SOURCE)} aria-hidden="true" />
+              </div>
+            </div>
+            <div className="lane">
+              <Waveform peaks={peaks[SOURCE]?.length ? peaks[SOURCE] : null} onScrub={onScrub} />
+              {state.tracks[SOURCE] === "failed" ? (
+                <span className="lane-note error-text">{t.mixer.failed}</span>
+              ) : (
+                peaks[SOURCE]?.length === 0 && <span className="lane-note">{t.mixer.noWave}</span>
+              )}
+            </div>
+          </div>
           {rootsOf(stems).map((stem) => {
             const children = childrenOf(stems, stem.name);
             return [row(stem), ...(stripOf(mix, stem.name).split ? children.map((c) => row(c, stem)) : [])];

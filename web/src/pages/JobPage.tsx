@@ -86,7 +86,7 @@ function Progress({ job, offline, onChange }: { job: Job; offline: boolean; onCh
       </ol>
       <div className="progress-foot">
         <span>
-          {t.progress.elapsed} <b className="num">{clock((now - Date.parse(job.created_at)) / 1000)}</b>
+          {t.progress.elapsed} <b className="num">{clock((now - Date.parse(job.started_at ?? job.created_at)) / 1000)}</b>
         </span>
         <button type="button" className="button" onClick={() => void cancel()} disabled={cancelling}>
           {cancelling ? t.progress.cancelling : t.progress.cancel}

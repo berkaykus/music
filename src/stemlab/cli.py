@@ -43,7 +43,7 @@ def _parser() -> argparse.ArgumentParser:
     sep = commands.add_parser("separate", help="bir ses dosyasını kanallara ayır")
     sep.add_argument("input", type=Path, help="ses dosyası")
     sep.add_argument("-o", "--output", type=Path, required=True, help="çıktı klasörü")
-    sep.add_argument("--preset", choices=("fast", "balanced", "studio"), default="studio")
+    sep.add_argument("--preset", choices=("fast", "balanced", "studio"), default="balanced")
     sep.add_argument("--split-drums", action="store_true", help="davulu parçalarına da ayır")
     sep.add_argument("--split-vocals", action="store_true", help="ana/geri vokali de ayır")
     sep.add_argument("--device", choices=("auto", "cpu", "cuda", "mps"), default="auto")

@@ -99,7 +99,7 @@ başlatmada diskten geri yüklenir (yarıda kalan iş `error` olur). Aynı anda 
 ```
 
 Kanal etiketleri: vocals=Vokal, drums=Davul, bass=Bas, guitar=Gitar,
-piano=Piyano / Klavye, other=Diğer, kick=Kick, snare=Trampet, toms=Tomlar,
+piano=Piyano, other=Diğer, kick=Kick, snare=Trampet, toms=Tomlar,
 hihat=Hi-hat, ride=Ride, crash=Crash, lead_vocals=Ana vokal, backing_vocals=Geri vokal.
 
 ### Uç noktalar

@@ -77,7 +77,7 @@ PRESETS: dict[str, Preset] = {
             Pass("vocals", take={"vocals": 1.0}),
             Pass("bs_roformer_sw", source="instrumental", take=_INSTRUMENTS),
         ),
-        relative_speed=10.5,
+        relative_speed=10.0,
     ),
 }
 

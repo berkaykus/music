@@ -54,7 +54,7 @@ class PresetInfo:
 
 @dataclass
 class SeparationOptions:
-    preset: str = "studio"  # PresetId
+    preset: str = "balanced"  # PresetId
     split_drums: bool = False  # davulu kick/snare/toms/hihat/ride/crash olarak da ayır
     split_vocals: bool = False  # vokali ana vokal / geri vokal olarak da ayır
     device: str = "auto"  # "auto" | "cpu" | "cuda" | "mps"

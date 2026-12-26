@@ -47,7 +47,7 @@ def _download_hook(
         def update(self, amount: int = 1) -> None:
             check_cancel(cancel)
             self.done += amount
-            percent = int(100 * self.done / self.total) if self.total else 0
+            percent = int(20 * self.done / self.total) * 5 if self.total else 0
             # Küçük yardımcı dosyalar için ileti üretme.
             if notify and percent != self.last and self.total > 5_000_000:
                 self.last = percent
