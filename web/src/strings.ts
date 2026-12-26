@@ -188,6 +188,8 @@ const tr = {
     what: "Ayırmayı işlemci yerine NVIDIA ekran kartında çalıştıran ek pakettir; süreyi çok kısaltır, sonucu değiştirmez.",
     states: {
       installing: () => "Kuruluyor",
+      broken: () =>
+        "Paket kurulu ancak yüklenemedi; stemlab bu oturumda işlemciyle çalışıyor. stemlab'i yeniden açın; sorun sürerse paketi kaldırıp yeniden kurun.",
       unusable: () => "Paket kurulu ancak ekran kartı kullanılamıyor. NVIDIA sürücünüzü güncelleyip stemlab'i yeniden açın.",
       active: (card: string) => `Etkin. Ayırma ${card} üzerinde çalışıyor.`,
       restart: () => "Paket kurulu. Etkinleşmesi için stemlab'i kapatıp yeniden açın.",
@@ -195,7 +197,7 @@ const tr = {
       error: () => "Paket kurulamadı.",
       "no-card": () => "Bu bilgisayarda NVIDIA ekran kartı bulunamadı. Ayırma işlemcide çalışır.",
       available: (card: string) => `${card} bulundu. Paket kurulu değil.`,
-    } as Record<"installing" | "unusable" | "active" | "restart" | "unsupported" | "error" | "no-card" | "available", (card: string) => string>,
+    } as Record<"installing" | "broken" | "unusable" | "active" | "restart" | "unsupported" | "error" | "no-card" | "available", (card: string) => string>,
     size: (download: string, space: string) => `İndirme yaklaşık ${download}. Kurulum için yaklaşık ${space} boş alan gerekir.`,
     tight: (free: string) => `Diskte yalnızca ${free} boş alan var; kurulum yarıda kalabilir.`,
     background: "Bu pencereyi kapatabilir ve ayırmaya devam edebilirsiniz. Program kapatılırsa kurulum yarıda kalır.",
@@ -208,6 +210,7 @@ const tr = {
     removedUntilRestart: "Paket kaldırıldı. Değişiklik, stemlab yeniden açılınca geçerli olur.",
     noticeAvailable: "NVIDIA ekran kartınız var; hızlandırma paketini kurarak ayırmayı çok kısaltabilirsiniz.",
     noticeInstalling: (percent: string) => `NVIDIA hızlandırma paketi kuruluyor: ${percent}`,
+    noticeBroken: "NVIDIA hızlandırma paketi yüklenemedi; stemlab bu oturumda işlemciyle çalışıyor.",
     noticeUnusable: "NVIDIA hızlandırma paketi kurulu ancak ekran kartı kullanılamıyor; sürücünün güncellenmesi gerekebilir.",
     noticeRestart: "NVIDIA hızlandırma paketi kurulu. Etkinleşmesi için stemlab'i kapatıp yeniden açın.",
   },

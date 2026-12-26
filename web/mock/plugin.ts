@@ -62,7 +62,7 @@ const system: System = {
   disk: { jobs_bytes: 4_812_000_000, models_bytes: 1_730_000_000, free_bytes: 182_000_000_000 },
   gpu_pack: {
     supported: true, nvidia_detected: false, gpu_name: null, installed: false, active: false, needs_restart: false,
-    cuda_unavailable: false, version: null, download_mb: 2600, task: { state: "idle", progress: 0, message: "" },
+    cuda_unavailable: false, broken: false, version: null, download_mb: 2600, task: { state: "idle", progress: 0, message: "" },
   },
 };
 let pick: "ok" | "cancel" | number = "ok";
@@ -106,7 +106,7 @@ async function systemApi(req: IncomingMessage, res: ServerResponse, path: string
     return json(res, 200, system);
   }
   if (path === "/system/gpu-pack/remove") {
-    Object.assign(pack, { installed: false, needs_restart: false, cuda_unavailable: false, version: null, task: { state: "idle", progress: 0, message: "" } });
+    Object.assign(pack, { installed: false, needs_restart: false, cuda_unavailable: false, broken: false, version: null, task: { state: "idle", progress: 0, message: "" } });
     return json(res, 200, system);
   }
   if (!system.desktop) return json(res, 404, { detail: "Bu işlem yalnızca masaüstü uygulamasında kullanılabilir." });

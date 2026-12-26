@@ -108,6 +108,8 @@ export interface System {
     needs_restart: boolean;
     /** Installed and loaded, but CUDA does not work, e.g. because of an old driver. Absent on older servers. */
     cuda_unavailable?: boolean;
+    /** Installed, but could not be loaded when the program started. Absent on older servers. */
+    broken?: boolean;
     version: string | null;
     download_mb: number;
     task: { state: "idle" | "running" | "done" | "error" | "cancelled"; progress: number; message: string };

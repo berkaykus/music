@@ -39,11 +39,12 @@ const subscribe = (listener: () => void) => {
 
 export const useSystem = () => useSyncExternalStore(subscribe, () => current);
 
-export type GpuState = "installing" | "unusable" | "active" | "restart" | "unsupported" | "error" | "no-card" | "available";
+export type GpuState = "installing" | "broken" | "unusable" | "active" | "restart" | "unsupported" | "error" | "no-card" | "available";
 
 /** The one thing to tell the user about the pack, from the flags the server reports. */
 export function gpuState({ gpu_pack: g }: System): GpuState {
   if (g.task.state === "running") return "installing";
+  if (g.broken) return "broken";
   if (g.cuda_unavailable) return "unusable";
   if (g.active) return "active";
   if (g.needs_restart) return "restart";

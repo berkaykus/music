@@ -183,6 +183,7 @@ JSON dizisi biçiminde Türkçe iletiler.
     "supported": true, "nvidia_detected": true, "gpu_name": "NVIDIA GeForce RTX 4070",
     "installed": false, "active": false, "needs_restart": false,
     "cuda_unavailable": false,          // paket yüklü ama ekran kartı kullanılamıyor (sürücü eski)
+    "broken": false,                    // paket kurulu ama yüklenemedi; bu oturum işlemciyle çalışıyor
     "version": null,
     "download_mb": 2600,
     "task": {"state": "idle|running|done|error|cancelled", "progress": 0.0, "message": ""}
@@ -198,7 +199,9 @@ olur.
 gelir; paket `%LOCALAPPDATA%\stemlab\gpu-pack` altına kurulur. Her kurulum yeni bir
 `p-<kimlik>` klasörüne yapılır, en sonda işaret dosyası ona çevrilir; geçerli
 olmayan klasörler bir sonraki açılışta silinir. Açılışta paket ayrı bir süreçte
-denenir, çalışmıyorsa devre dışı bırakılır ve program işlemciyle sürer.
+denenir; yüklenemiyorsa o oturumda kullanılmaz (`broken`) ve program işlemciyle
+sürer, dosyaları silinmez. Programın beklediği PyTorch sürümü değişirse eski paket
+geçersiz sayılır ve yeniden kurulması istenir.
 
 Sunucu ayrıca `web/dist` klasörünü `/` altında sunar (SPA; bilinmeyen yollar
 `index.html` döner). Geliştirmede Vite `/api` isteklerini `http://127.0.0.1:8000`

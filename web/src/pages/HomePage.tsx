@@ -34,11 +34,13 @@ function Notice({ onSettings }: { onSettings: () => void }) {
         ? t.gpu.noticeAvailable
         : state === "installing"
           ? t.gpu.noticeInstalling(percent(system.gpu_pack.task.progress))
-          : state === "unusable"
-            ? t.gpu.noticeUnusable
-            : state === "restart"
-              ? t.gpu.noticeRestart
-              : null;
+          : state === "broken"
+            ? t.gpu.noticeBroken
+            : state === "unusable"
+              ? t.gpu.noticeUnusable
+              : state === "restart"
+                ? t.gpu.noticeRestart
+                : null;
   if (!text) return null;
   return (
     <p className="notice-line">

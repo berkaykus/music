@@ -1,8 +1,8 @@
 ﻿// stemlab başlatıcısı.
 //
 // Kurulum klasöründeki Python ile uygulamayı çalıştırır:
-//   stemlab.exe      -> python\pythonw.exe -I -m stemlab.desktop   (pencereli, konsolsuz)
-//   stemlab-cli.exe  -> python\python.exe  -I -m stemlab.cli       (komut satırı; CLI tanımıyla derlenir)
+//   stemlab.exe      -> python\pythonw.exe -I -X utf8 -m stemlab.desktop   (pencereli, konsolsuz)
+//   stemlab-cli.exe  -> python\python.exe  -I -X utf8 -m stemlab.cli       (komut satırı; CLI tanımıyla derlenir)
 //
 // .NET Framework 4 ile gelen csc.exe (C# 5) ile derlenir; yeni dil özellikleri kullanılmaz.
 using System;
@@ -78,7 +78,8 @@ internal static class Program
             return 1;
         }
 
-        var command = new StringBuilder("-I -m " + module);
+        // -X utf8: çıktı bir dosyaya ya da başka bir programa aktarılırken Türkçe harfler bozulmasın.
+        var command = new StringBuilder("-I -X utf8 -m " + module);
         foreach (string arg in args)
         {
             if (arg == "--wait")

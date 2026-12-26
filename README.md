@@ -14,23 +14,40 @@ yalnızca kurulumda ve modeller ilk kez indirilirken gerekir.
 
 ## Windows'ta kurulum
 
-Gereken: Windows 10 ya da 11 (64 bit), yaklaşık 6 GB boş disk alanı. NVIDIA ekran
-kartı varsa ayırma çok daha hızlıdır; yoksa işlemciyle çalışır.
+Gereken: Windows 10 ya da 11 (64 bit), program için yaklaşık 3 GB, modeller için
+1–2 GB boş disk alanı. Yönetici yetkisi gerekmez.
 
-1. Bu depoyu indirin (GitHub'da **Code → Download ZIP**) ve bir klasöre açın.
-2. `windows` klasöründeki **`Kur.bat`** dosyasına çift tıklayın. Yönetici yetkisi
-   istemez. Kurulum Python ortamını ve ffmpeg'i indirir; NVIDIA ekran kartı
-   bulursa CUDA sürümünü kendisi seçer.
-3. Masaüstünde oluşan **stemlab** kısayolu ile uygulamayı açın.
+1. Deponun **Releases** sayfasından `stemlab-…-setup.exe` dosyasını indirip
+   çalıştırın.
+2. Windows "Bilinmeyen yayıncı" uyarısı gösterirse **Ek bilgi → Yine de çalıştır**
+   deyin; kurulum programı dijital olarak imzalı değildir.
+3. Kurulum bitince **stemlab** Başlat menüsünde ve masaüstünde yer alır.
 
-İlk ayırmada seçilen ön ayarın modeli indirilir (55 MB – 900 MB). Sonraki
-kullanımlarda indirme olmaz.
+Kurulum programı gerekenlerin hepsini kendi içinde getirir: Python ve
+kitaplıklar, ffmpeg, Visual C++ çalışma zamanı. Pencere için gereken Edge WebView2
+bileşeni Windows 11'de hazırdır; yoksa kurulum sırasında indirilir. İnternet
+bundan sonra yalnızca modeller ilk kez indirilirken gerekir (55 MB – 900 MB).
 
-Kurulumu elle yönlendirmek için: `Kur.bat -Device cpu` ya da `Kur.bat -Device gpu`.
+**NVIDIA ekran kartı:** program her bilgisayarda çalışsın diye işlemci sürümüyle
+kurulur. NVIDIA kartınız varsa uygulamada **Ayarlar → NVIDIA hızlandırma
+paketi → İndir ve kur** deyin (yaklaşık 2,6 GB indirme, 7 GB boş alan) ve stemlab'i
+yeniden açın; ayırma süresi belirgin biçimde kısalır.
 
-Dosyaların yeri: uygulama klasörünüzdeki `.venv` (Python ortamı) ve
-`%LOCALAPPDATA%\stemlab` (modeller, işler, ffmpeg, günlük). Kaldırmak için bu iki
-klasörü ve kısayolları silmeniz yeterlidir.
+**Dosyaların yeri:** program `%LOCALAPPDATA%\Programs\stemlab` altına, modeller,
+işler, ayarlar ve günlük `%LOCALAPPDATA%\stemlab` altına yazılır. Kaldırmak için
+**Ayarlar → Uygulamalar → stemlab → Kaldır**; kaldırma sırasında modellerin ve
+işlerin de silinip silinmeyeceği sorulur.
+
+<details>
+<summary>Kurulum programı olmadan, kaynak koddan kurmak</summary>
+
+Depoyu indirin, `windows` klasöründeki **`Kur.bat`** dosyasına çift tıklayın.
+Betik Python ortamını ve ffmpeg'i indirir, NVIDIA ekran kartı bulursa CUDA
+sürümünü kendisi seçer (`Kur.bat -Device cpu` ya da `-Device gpu` ile elle
+seçilebilir) ve masaüstüne kısayol koyar. Bu yolda program klasördeki `.venv`
+içinde durur.
+
+</details>
 
 ## Kullanım
 
@@ -38,8 +55,9 @@ klasörü ve kısayolları silmeniz yeterlidir.
 2. Ön ayarı ve istiyorsanız davul / vokal alt ayırmasını seçip **Ayır**'a basın.
 3. İş bitince mikserde her kanalı dinleyin: **S** yalnız o kanal, **M** sessiz,
    sürgü düzey. **Özgün kayıt** ile özgün dosyayla karşılaştırın.
-4. **Dışa aktar** ile kanalları, biçimi ve düzeni seçip indirin; tek bir kanal için
-   satırdaki indirme simgesi yeterlidir.
+4. **Dışa aktar** ile kanalları, biçimi ve düzeni seçin, hedef klasörü gösterin;
+   dosyalar doğrudan o klasöre yazılır. Tek bir kanal için satırdaki indirme
+   simgesi yeterlidir.
 
 ### Ön ayarlar
 
@@ -89,7 +107,9 @@ stemlab serve            # web arayüzü: http://127.0.0.1:8000
 stemlab presets
 ```
 
-Windows'ta komutlar `.venv\Scripts\stemlab.exe` altındadır.
+Kurulum programıyla kurulan Windows sürümünde komut satırı aracı
+`%LOCALAPPDATA%\Programs\stemlab\stemlab-cli.exe` dosyasıdır
+(`stemlab-cli separate sarki.mp3 -o cikti`).
 
 ## Geliştirme
 
@@ -107,14 +127,22 @@ Yapı ve arayüz tanımları: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
   `desktop.py` (masaüstü penceresi), `paths.py` (klasörler)
 - `web/` — arayüz (TypeScript + React). Windows uygulaması bu arayüzü sistemdeki
   Edge WebView2 ile bir pencerede gösterir; aynı arayüz tarayıcıda da çalışır.
-- `windows/` — kurulum ve başlatma betikleri
-- `.github/workflows/ci.yml` — Linux ve Windows'ta otomatik denemeler
+- `installer/` — Windows kurulum programı: derleme betiği (`build.ps1`), Inno Setup
+  betiği, başlatıcılar ve kurulumu baştan sona deneyen `test-install.ps1`
+- `windows/` — kaynak koddan kurulum ve başlatma betikleri
+- `.github/workflows/ci.yml` — Linux ve Windows'ta otomatik denemeler; kurulum
+  programını derler, kurar, gerçek modelle dener ve taslak sürüme yükler
 
 ## Modeller ve lisanslar
 
-Modeller depoda yer almaz; ilk kullanımda
+Modeller depoda ve kurulum programında yer almaz; ilk kullanımda
 [audio-separator](https://github.com/nomadkaraoke/python-audio-separator)
 kitaplığının kaynaklarından indirilir. Topluluk modellerinin (BS-Roformer-SW,
 vokal, davul ve karaoke modelleri) lisans koşulları bu projede incelenmedi;
 ticari kullanım ya da modelleri içeren bir kurulum paketi dağıtmadan önce her
 modelin lisansı denetlenmelidir.
+
+Kurulum programı FFmpeg'in LGPL lisanslı, paylaşımlı kitaplıklı derlemesini
+değiştirmeden içerir (kaynağı ve lisansı kurulum klasöründeki `ffmpeg\KAYNAK.txt`
+ve `ffmpeg\LICENSE.txt` dosyalarındadır). Diğer bileşenlerin lisansları
+`LISANSLAR.txt` dosyasında özetlenir.

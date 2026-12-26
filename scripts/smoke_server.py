@@ -95,6 +95,10 @@ def check_formats(base: str, job: dict, work: Path) -> None:
 
 
 def main() -> int:
+    # Çıktı başka bir programa aktarılırken Windows'un eski kod sayfası Türkçe harfleri yazamaz.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser()
     parser.add_argument("--preset", default="balanced")
     parser.add_argument("--seconds", type=float, default=8.0)
@@ -112,7 +116,7 @@ def main() -> int:
     env = dict(os.environ, STEMLAB_DATA=str(work / "veri klasörü"))
     command = [sys.executable, "-m", "stemlab.cli", "serve", "--port", str(port)]
     if sys.flags.isolated:
-        command.insert(1, "-I")
+        command[1:1] = ["-I", "-X", "utf8"]
     server = subprocess.Popen(command, env=env)
     try:
         deadline = time.monotonic() + 180

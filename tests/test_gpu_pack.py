@@ -22,6 +22,7 @@ def home(tmp_path, monkeypatch):
     saved = list(sys.path)
     yield tmp_path
     sys.path[:] = saved
+    os.environ.pop("STEMLAB_NO_GPU_PACK", None)
 
 
 def make_pack(home, name="p-11111111", torch_body="__version__ = '9.9.9+cu128'\n"):
@@ -56,7 +57,7 @@ def test_marker_roundtrip_and_other_python(home):
 def test_marker_rejects_odd_folder_names(home, name):
     make_pack(home)
     marker = home / "gpu-pack" / gpu_pack.MARKER
-    marker.write_text(json.dumps({"dir": name, "torch": "1", "python": "3.12"}))
+    marker.write_text(json.dumps(dict(json.loads(marker.read_text()), dir=name)))
     assert gpu_pack.active_dir() is None
 
 
@@ -74,17 +75,40 @@ def test_ensure_usable_accepts_working_pack(home, monkeypatch):
     assert gpu_pack.installed_version() == "9.9.9+cu128"
 
 
-def test_ensure_usable_disables_broken_pack(home, monkeypatch, capsys):
+def test_broken_pack_is_skipped_for_this_session_but_kept(home, monkeypatch, capsys):
     monkeypatch.delitem(sys.modules, "torch", raising=False)
+    monkeypatch.setattr(gpu_pack, "_session_problem", None)
+    monkeypatch.setattr(gpu_pack, "detect_nvidia", lambda: "NVIDIA Test")
     folder = make_pack(home, torch_body="raise OSError('DLL yüklenemedi')\n")
     sys.path.insert(0, str(folder))
     assert gpu_pack.ensure_usable() is False
-    assert gpu_pack.installed_version() is None
     assert str(folder) not in sys.path
-    assert "devre dışı" in capsys.readouterr().out
-    # dosyalar sonraki açılışta silinir
+    assert os.environ.get("STEMLAB_NO_GPU_PACK") == "1"
+    assert "işlemci kullanılacak" in capsys.readouterr().out
+    # Denetim geçici bir nedenle de başarısız olabilir: paket silinmez.
+    gpu_pack.cleanup_leftovers()
+    assert folder.exists() and gpu_pack.installed_version() == "9.9.9+cu128"
+    status = gpu_pack.status()
+    assert status.broken and not status.needs_restart and not status.cuda_unavailable
+    # Kullanıcı kaldırırsa gider.
+    gpu_pack.remove()
+    assert not folder.exists() and not gpu_pack.status().broken
+
+
+def test_pack_for_older_program_version_is_not_used(home, monkeypatch):
+    folder = make_pack(home)
+    monkeypatch.setattr(gpu_pack, "TORCH_VERSION", "3.0.0+cu999")
+    assert gpu_pack.installed_version() is None and gpu_pack.active_dir() is None
     gpu_pack.cleanup_leftovers()
     assert not folder.exists()
+
+
+@pytest.mark.parametrize("content", ["null", "[]", "3", '"x"', "{", ""])
+def test_malformed_marker_is_ignored(home, content):
+    make_pack(home)
+    (home / "gpu-pack" / gpu_pack.MARKER).write_text(content)
+    assert gpu_pack.installed_version() is None
+    assert gpu_pack.activate() is False
 
 
 def test_remove_and_cleanup_keep_only_current(home):
@@ -139,6 +163,6 @@ def test_status_shape(home, monkeypatch):
     status = gpu_pack.status().to_dict()
     assert set(status) == {
         "supported", "nvidia_detected", "gpu_name", "installed", "active",
-        "needs_restart", "cuda_unavailable", "version", "download_mb",
+        "needs_restart", "cuda_unavailable", "broken", "version", "download_mb",
     }  # fmt: skip
     assert status["installed"] is False and status["needs_restart"] is False

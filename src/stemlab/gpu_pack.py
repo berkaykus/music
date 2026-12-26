@@ -64,6 +64,7 @@ class GpuPackStatus:
     installed: bool  # paket tam olarak kurulu mu
     active: bool  # bu süreçte CUDA kullanılabiliyor mu
     needs_restart: bool  # kurulu ama bu süreç paketi yüklemedi → uygulama yeniden başlatılmalı
+    broken: bool  # kurulu ama yüklenemedi; program işlemciyle çalışıyor
     cuda_unavailable: bool  # paket yüklü ama ekran kartı kullanılamıyor (ör. sürücü eski)
     version: str | None  # kurulu paketin torch sürümü
     download_mb: int
@@ -84,8 +85,12 @@ def _marker() -> Path:
 def _read_marker() -> dict | None:
     try:
         data = json.loads(_marker().read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return None
         if data.get("python") != f"{sys.version_info.major}.{sys.version_info.minor}":
             return None  # başka bir Python sürümü için kurulmuş
+        if data.get("wanted") != TORCH_VERSION:
+            return None  # programın eski bir sürümü için kurulmuş; yeniden kurulmalı
         name = str(data["dir"])
         if not name.startswith("p-") or name != Path(name).name:
             return None
@@ -131,21 +136,24 @@ def _loaded_from_pack() -> bool:
         return False
 
 
-def disable() -> None:
-    """Paketi devre dışı bırakır: işareti siler, klasörü içe aktarma yolundan çıkarır.
+_session_problem: str | None = None  # paket bu oturumda yüklenemediyse nedeni
 
-    Dosyalar silinmez (kullanımda olabilir); bir sonraki açılışta temizlenir.
+
+def disable_for_session(reason: str) -> None:
+    """Paketi yalnızca bu süreç için devre dışı bırakır; dosyalara ve işarete dokunmaz.
+
+    Denetim geçici bir nedenle de başarısız olabilir (yavaş disk, virüs taraması, dolu
+    bellek); 2,6 GB'lık paket bu yüzden silinmez. Kalıcı kaldırma kullanıcının işidir.
     """
+    global _session_problem
+    _session_problem = reason
     root = str(pack_dir())
-    try:
-        _marker().unlink()
-    except OSError:
-        pass
     sys.path[:] = [entry for entry in sys.path if not entry.startswith(root)]
+    os.environ["STEMLAB_NO_GPU_PACK"] = "1"  # alt süreçler de paketi kullanmasın
 
 
 def ensure_usable() -> bool:
-    """Kurulu paket çalışıyor mu diye ayrı bir süreçte dener; çalışmıyorsa devre dışı bırakır.
+    """Kurulu paket çalışıyor mu diye ayrı bir süreçte dener; çalışmıyorsa bu oturumda kullanmaz.
 
     Bozuk bir paket (ör. virüsten koruma bir dosyayı karantinaya aldıysa) programın
     açılmasını engellemesin diye sunucu başlamadan önce çağrılır. torch bu süreçte
@@ -159,8 +167,8 @@ def ensure_usable() -> bool:
     try:
         _probe_torch(folder)
     except GpuPackError as exc:
-        print(f"NVIDIA hızlandırma paketi çalışmıyor, devre dışı bırakıldı: {exc}")
-        disable()
+        print(f"NVIDIA hızlandırma paketi yüklenemedi; bu oturumda işlemci kullanılacak: {exc}")
+        disable_for_session(str(exc))
         return False
     return True
 
@@ -208,7 +216,8 @@ def _cuda_active() -> bool:
 def status() -> GpuPackStatus:
     # Paket pip ile kurulur; pip'siz ortamlarda (ör. uv ile kurulan geliştirme ortamı)
     # ekran kartı sürümü kurulum sırasında seçilir.
-    supported = sys.platform in ("win32", "linux") and importlib.util.find_spec("pip") is not None
+    # Linux'ta CUDA kitaplıkları ayrı paketlerdir; orada ekran kartı sürümü kurulumda seçilir.
+    supported = sys.platform == "win32" and importlib.util.find_spec("pip") is not None
     gpu_name = detect_nvidia()
     version = installed_version()
     folder = active_dir()
@@ -218,7 +227,8 @@ def status() -> GpuPackStatus:
             import torch  # noqa: F401
     active = _cuda_active()
     loaded = _loaded_from_pack()
-    usable_card = version is not None and gpu_name is not None and not active
+    broken = version is not None and _session_problem is not None
+    usable_card = version is not None and gpu_name is not None and not active and not broken
     return GpuPackStatus(
         supported=supported,
         nvidia_detected=gpu_name is not None,
@@ -228,6 +238,7 @@ def status() -> GpuPackStatus:
         # Bu süreç paketi yüklemediyse (ör. paket bu oturumda kurulduysa) yeniden başlatılmalı.
         needs_restart=usable_card and not loaded,
         cuda_unavailable=usable_card and loaded,
+        broken=broken,
         version=version,
         download_mb=DOWNLOAD_MB,
     )
@@ -403,7 +414,9 @@ def _rename_with_retry(source: Path, target: Path, attempts: int = 10) -> None:
 
 
 def _write_marker(data: dict) -> None:
-    data = dict(data, python=f"{sys.version_info.major}.{sys.version_info.minor}")
+    data = dict(
+        data, python=f"{sys.version_info.major}.{sys.version_info.minor}", wanted=TORCH_VERSION
+    )
     temporary = _marker().with_suffix(".json.new")
     temporary.write_text(json.dumps(data), encoding="utf-8")
     os.replace(temporary, _marker())
@@ -457,6 +470,8 @@ def remove() -> None:
         _marker().unlink()  # önce işaret: paket bir daha etkinleşmez
     except OSError:
         pass
+    global _session_problem
+    _session_problem = None
     if _loaded_from_pack():
         return  # yüklü modüllerin dosyaları silinirse süren ayırma bozulur
     _remove_unreferenced()
@@ -477,6 +492,9 @@ def cleanup_leftovers() -> None:
 
 def main(argv: list[str] | None = None) -> int:
     """Komut satırı girişi: ``status | install | remove``."""
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     args = list(sys.argv[1:] if argv is None else argv)
     command = args[0] if args else "status"
     if command == "status":

@@ -73,10 +73,10 @@ Assert ($written.Count -eq 6) "6 kanal dosyasi goreli yolla dogru klasore yazild
 Assert (-not (Test-Path (Join-Path $AppDir 'cikti'))) "kurulum klasorune dosya yazilmadi"
 
 Step "Sunucu uzerinden: Hizli on ayar + tum disa aktarma bicimleri"
-Invoke-Checked $Py @('-I', (Join-Path $Repo 'scripts\smoke_server.py'), '--preset', 'fast', '--formats')
+Invoke-Checked $Py @('-I', '-X', 'utf8', (Join-Path $Repo 'scripts\smoke_server.py'), '--preset', 'fast', '--formats')
 
 Step "Sunucu uzerinden: Dengeli on ayar (varsayilan model)"
-Invoke-Checked $Py @('-I', (Join-Path $Repo 'scripts\smoke_server.py'), '--preset', 'balanced', '--seconds', '10')
+Invoke-Checked $Py @('-I', '-X', 'utf8', (Join-Path $Repo 'scripts\smoke_server.py'), '--preset', 'balanced', '--seconds', '10')
 
 if (-not $NoGui) {
     Step "Pencere oz sinamasi (gercek pencere, gercek model)"
@@ -93,11 +93,11 @@ if (-not $NoGui) {
 
 if ($GpuPack) {
     Step "NVIDIA hizlandirma paketi (indir, etkinlestir, ekran karti yokken islemciye dus)"
-    Invoke-Checked $Py @('-I', '-c', "from stemlab import gpu_pack; raise SystemExit(gpu_pack.main(['install']))")
-    Invoke-Checked $Py @('-I', '-c', "import stemlab, torch; from stemlab import gpu_pack; s = gpu_pack.status(); print(torch.__version__, torch.__file__, s); assert '+cu' in torch.__version__, torch.__version__; assert s.installed; assert gpu_pack.ensure_usable()")
-    Invoke-Checked $Py @('-I', (Join-Path $Repo 'scripts\smoke_server.py'), '--preset', 'fast')
-    Invoke-Checked $Py @('-I', '-c', "from stemlab import gpu_pack; raise SystemExit(gpu_pack.main(['remove']))")
-    Invoke-Checked $Py @('-I', '-c', "import stemlab, torch; assert '+cu' not in torch.__version__, torch.__version__; print('paket kaldirildi, torch', torch.__version__)")
+    Invoke-Checked $Py @('-I', '-X', 'utf8', '-c', "from stemlab import gpu_pack; raise SystemExit(gpu_pack.main(['install']))")
+    Invoke-Checked $Py @('-I', '-X', 'utf8', '-c', "import stemlab, torch; from stemlab import gpu_pack; s = gpu_pack.status(); print(torch.__version__, torch.__file__, s); assert '+cu' in torch.__version__, torch.__version__; assert s.installed; assert gpu_pack.ensure_usable()")
+    Invoke-Checked $Py @('-I', '-X', 'utf8', (Join-Path $Repo 'scripts\smoke_server.py'), '--preset', 'fast')
+    Invoke-Checked $Py @('-I', '-X', 'utf8', '-c', "from stemlab import gpu_pack; raise SystemExit(gpu_pack.main(['remove']))")
+    Invoke-Checked $Py @('-I', '-X', 'utf8', '-c', "import stemlab, torch; assert '+cu' not in torch.__version__, torch.__version__; print('paket kaldirildi, torch', torch.__version__)")
     $packRoot = Join-Path $(if ($env:STEMLAB_HOME) { $env:STEMLAB_HOME } else { Join-Path $env:LOCALAPPDATA 'stemlab' }) 'gpu-pack'
     Assert (-not (Test-Path $packRoot)) "paket klasoru silindi"
     $leftover = @(Get-ChildItem $env:TEMP -Filter 'pip-*' -ErrorAction SilentlyContinue)
@@ -115,7 +115,7 @@ Assert ($again.ExitCode -eq 0) "uzerine kurulum cikis kodu 0 ($($again.ExitCode)
 Assert (-not (Test-Path $stale)) "eski surumden kalan dosya silindi"
 Assert (Test-Path $mine) "kullanicinin kurulum klasorundeki dosyasi yerinde"
 Invoke-Checked $Cli @('--version')
-Invoke-Checked $Py @('-I', (Join-Path $Repo 'scripts\smoke_server.py'), '--preset', 'fast')
+Invoke-Checked $Py @('-I', '-X', 'utf8', (Join-Path $Repo 'scripts\smoke_server.py'), '--preset', 'fast')
 
 if ($KeepInstalled) { Write-Host ""; Write-Host "KURULUM SINAMASI BASARILI (program kurulu birakildi)" -ForegroundColor Green; return }
 
