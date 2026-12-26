@@ -83,7 +83,7 @@ Step "Sunucu uzerinden: Hizli on ayar + tum disa aktarma bicimleri"
 Invoke-Checked $Py @('-I', '-X', 'utf8', (Join-Path $Repo 'scripts\smoke_server.py'), '--preset', 'fast', '--formats')
 
 Step "Sunucu uzerinden: Dengeli on ayar (varsayilan model)"
-Invoke-Checked $Py @('-I', '-X', 'utf8', (Join-Path $Repo 'scripts\smoke_server.py'), '--preset', 'balanced', '--seconds', '10')
+Invoke-Checked $Py @('-I', '-X', 'utf8', (Join-Path $Repo 'scripts\smoke_server.py'), '--preset', 'balanced', '--seconds', '10', '--auto')
 
 if (-not $NoGui) {
     Step "Pencere oz sinamasi (gercek pencere, gercek model)"

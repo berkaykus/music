@@ -4,8 +4,12 @@ Bir müzik dosyasını enstrüman kanallarına ayırır ve kanalları WAV, FLAC,
 MP3, M4A ya da OGG olarak dışarı verir.
 
 - **Ana kanallar:** vokal, davul, bas, gitar, piyano, diğer
-- **İsteğe bağlı alt kanallar:** davul → kick, trampet, tomlar, hi-hat, ride, crash;
-  vokal → ana vokal, geri vokal
+- **Alt kanallar:** davul → kick, trampet, tomlar, hi-hat, ziller; vokal → ana vokal,
+  geri vokal; diğer → üflemeliler, yaylılar, org, kalan. "Otomatik" seçiliyken (varsayılan)
+  program şarkıda bulduğu enstrümanlara göre hangi kanalı böleceğine kendi karar verir;
+  bulunmayan enstrümanın kanalı üretilmez
+- **Ton değiştirme:** süreyi değiştirmeden −12…+12 yarım ton; şarkının tümü için (davullar
+  varsayılan olarak hariç) ya da kanal başına. Dinlenen ve dışa aktarılan ses aynıdır
 - **Dışa aktarma:** ayrı dosyalar (ZIP), tek çok kanallı dosya ya da mikserdeki
   düzeylerle tek miks; 16 / 24 bit ya da 32 bit kayan nokta
 
@@ -89,9 +93,18 @@ için güvence değildir. Stüdyo ile Dengeli arasındaki fark küçüktür (0,1
 
 - **Kanalların toplamı özgün kaydı verir.** "Diğer" kanalı, modelin başka bir
   kanala koymadığı her şeyi taşır; bu yüzden modelin ayırma hatası da oraya düşer.
-  Aynı kural alt kanallarda geçerlidir (crash ve geri vokal kalanı taşır).
-- **Klavyeler:** model piyanoyu ayrı verir; org, synth ve pad çoğunlukla "Diğer"
-  kanalında kalır.
+  Aynı kural alt kanallarda geçerlidir (ziller, geri vokal ve "kalan" kanalı kalanı taşır).
+  Ton değiştirilmiş kanallar için bu eşitlik doğal olarak geçerli değildir.
+- **Klavyeler:** model piyanoyu ayrı verir, elektrikli piyanonun çoğunu da piyano kanalına
+  koyar. Org "Diğer"den ayrı çıkarılabilir; synth ve pad "Diğer"de kalır.
+- **"Diğer"in alt kanalları** ana kanallar kadar temiz değildir. Ölçümde (20 saniyelik gerçek
+  çok kanallı kayıt kesitleri, SDR ortalaması) üflemeliler 16,1 dB, org 7,0 dB, yaylılar
+  5,7 dB çıktı; synth ve akordeon gibi sesler 39 kesitin 5'inde yanlışlıkla üflemeli, yaylı
+  ya da org sayıldı.
+- **Ton değiştirme:** kaydırılan kanallar kaydırılmayan davulla ±2 ms içinde hizalı kalır
+  (ölçüldü). 130 Hz'in altında birbirine yakın iki nota birlikte çalarken perdeleri yarım
+  tona kadar sapabilir; tek bas notalarında bu görülmez. Vokalde ses rengi korunur
+  (kapatılabilir).
 - Şarkıda olmayan bir enstrümanın kanalı "boş" olarak işaretlenir.
 - Kanallar kaynakla aynı örnek hızında ve uzunluktadır; birlikte bir DAW'a
   atıldığında hizalıdır.
@@ -103,6 +116,8 @@ için güvence değildir. Stüdyo ile Dengeli arasındaki fark küçüktür (0,1
 
 ```
 stemlab separate sarki.mp3 -o cikti --preset balanced --split-drums --format wav --bit-depth 24
+stemlab separate sarki.mp3 -o cikti --auto            # bulunan enstrümanları alt kanallara da böl
+stemlab separate sarki.mp3 -o cikti --pitch -2        # 2 yarım ton pes; davullar değişmez
 stemlab serve            # web arayüzü: http://127.0.0.1:8000
 stemlab presets
 ```
@@ -135,12 +150,19 @@ Yapı ve arayüz tanımları: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Modeller ve lisanslar
 
+Bu program kişisel kullanım için hazırlanmıştır.
+
 Modeller depoda ve kurulum programında yer almaz; ilk kullanımda
 [audio-separator](https://github.com/nomadkaraoke/python-audio-separator)
-kitaplığının kaynaklarından indirilir. Topluluk modellerinin (BS-Roformer-SW,
-vokal, davul ve karaoke modelleri) lisans koşulları bu projede incelenmedi;
-ticari kullanım ya da modelleri içeren bir kurulum paketi dağıtmadan önce her
-modelin lisansı denetlenmelidir.
+kitaplığının kaynaklarından ya da doğrudan Hugging Face'ten indirilir (adresler ve
+SHA-256 özetleri `src/stemlab/models.py` içindedir). Topluluk modellerinin (BS-Roformer-SW,
+MVSep Mega 53 çıkış katmanları, vokal, davul ve karaoke modelleri) lisans koşulları ve
+kaynağı bu projede doğrulanmadı; topluluk kaynakları BS-Roformer-SW ağırlıklarının ticari
+bir üründen çıkarıldığını öne sürüyor. Ticari kullanım ya da programın dağıtımı öncesinde
+her modelin lisansı denetlenmelidir.
+
+Ton değiştirme için kullanılan `pedalboard` (içindeki Rubber Band ile) GPLv3 lisanslıdır;
+program dağıtılacaksa ya tümü GPL ile uyumlu olmalı ya da bu bileşen değiştirilmelidir.
 
 Kurulum programı FFmpeg'in LGPL lisanslı, paylaşımlı kitaplıklı derlemesini
 değiştirmeden içerir (kaynağı ve lisansı kurulum klasöründeki `ffmpeg\KAYNAK.txt`

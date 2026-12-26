@@ -133,7 +133,7 @@ def run(window, url: str, outcome: dict) -> None:
 
     clip = out_dir / CLIP_NAME
     original = make_clip(clip)
-    job = _upload(url, clip, {"preset": preset})
+    job = _upload(url, clip, {"preset": preset, "auto_split": False})
     started = time.monotonic()
     while job["status"] in ("queued", "running"):
         if time.monotonic() - started > 1800:

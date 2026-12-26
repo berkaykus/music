@@ -94,6 +94,50 @@ def check_formats(base: str, job: dict, work: Path) -> None:
         print(f"  {body} -> {count} dosya, {stream}")
 
 
+def check_pitch(base: str, job: dict, main: list[str], original: np.ndarray) -> None:
+    """Davul dışındaki kanalları 2 yarım ton kaydırır; dinlenen ve dışa aktarılan sesi denetler."""
+    url = f"{base}/api/jobs/{job['id']}"
+    wanted = {name: 2.0 for name in main if name != "drums"}
+    started = time.monotonic()
+    status, _, data = fetch(f"{url}/pitch", "PUT", {"semitones": wanted})
+    assert status == 200, data[:300]
+    state = json.loads(data)
+    while state["state"] == "rendering":
+        if time.monotonic() - started > 600:
+            raise RuntimeError(f"ton değişikliği zamanında bitmedi: {state}")
+        time.sleep(0.5)
+        state = _request(f"{url}/pitch")
+    assert state["state"] == "idle", state
+    assert state["applied"]["semitones"] == wanted, state
+    versions = state["versions"]
+    assert versions and "drums" not in versions, versions
+    name = next(iter(versions))
+    status, _, part = fetch(
+        f"{url}/stems/{name}/audio?v={versions[name]}", headers={"Range": "bytes=0-99"}
+    )
+    assert status == 206 and len(part) == 100, status
+
+    def exported(pitch: bool) -> float:
+        body = {"format": "wav", "bit_depth": "24", "stems": main, "pitch": pitch}
+        status, _, data = fetch(f"{url}/export", "POST", body)
+        assert status == 200, data[:300]
+        archive = zipfile.ZipFile(io.BytesIO(data))
+        total = sum(
+            sf.read(io.BytesIO(archive.read(m)), dtype="float64")[0] for m in archive.namelist()
+        )
+        assert total.shape == original.shape, (total.shape, original.shape)
+        return 20 * np.log10(max(float(np.max(np.abs(total - original))), 1e-12))
+
+    moved, plain = exported(True), exported(False)
+    print(
+        f"ton: {len(versions)} kanal {time.monotonic() - started:.1f} sn'de kaydırıldı; özgünle fark "
+        f"ton değişikliğiyle {moved:.1f} dBFS, onsuz {plain:.1f} dBFS"
+    )
+    assert plain < -80 < -40 < moved, (plain, moved)
+    status, _, data = fetch(f"{url}/pitch", "PUT", {"semitones": {}})
+    assert status == 200 and not json.loads(data)["versions"], data[:300]
+
+
 def main() -> int:
     # Çıktı başka bir programa aktarılırken Windows'un eski kod sayfası Türkçe harfleri yazamaz.
     for stream in (sys.stdout, sys.stderr):
@@ -105,6 +149,9 @@ def main() -> int:
     parser.add_argument("--timeout", type=float, default=1800.0)
     parser.add_argument(
         "--formats", action="store_true", help="tüm dışa aktarma biçimlerini de denetle"
+    )
+    parser.add_argument(
+        "--auto", action="store_true", help="bulunan enstrümanları alt kanallara da böl"
     )
     args = parser.parse_args()
 
@@ -131,7 +178,7 @@ def main() -> int:
         print("health:", json.dumps(health, ensure_ascii=False))
         print("presets:", [p["id"] for p in _request(f"{base}/api/presets")])
 
-        job = _upload(base, clip, {"preset": args.preset})
+        job = _upload(base, clip, {"preset": args.preset, "auto_split": args.auto})
         started = time.monotonic()
         last = ""
         while job["status"] in ("queued", "running"):
@@ -148,6 +195,10 @@ def main() -> int:
         assert {"vocals", "drums", "bass", "other"} <= set(names), names
         assert job["result"]["reconstruction_error_db"] < -90, job["result"]
 
+        main = [stem["name"] for stem in job["stems"] if not stem.get("parent")]
+        if args.auto:
+            print("alt kanallar:", [n for n in names if n not in main])
+
         peaks = _request(f"{base}/api/jobs/{job['id']}/stems/{names[0]}/peaks?points=200")
         assert len(peaks["peaks"]) == 200
         status, _, part = fetch(
@@ -157,7 +208,7 @@ def main() -> int:
 
         status, _, data = fetch(
             f"{base}/api/jobs/{job['id']}/export", "POST",
-            {"format": "wav", "bit_depth": "24", "layout": "separate"},
+            {"format": "wav", "bit_depth": "24", "layout": "separate", "stems": main},
         )  # fmt: skip
         assert status == 200, data[:300]
         archive = zipfile.ZipFile(io.BytesIO(data))
@@ -173,6 +224,8 @@ def main() -> int:
 
         if args.formats:
             check_formats(base, job, work)
+
+        check_pitch(base, job, main, original)
 
         status, _, _ = fetch(f"{base}/api/jobs/{job['id']}", "DELETE")
         assert status == 204, status

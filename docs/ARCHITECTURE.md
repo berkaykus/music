@@ -40,8 +40,15 @@ Sunucu ile web arayüzü arasındaki arayüz aşağıdaki HTTP API'dir.
 | `balanced` | Dengeli | `BS-Roformer-SW` 6 kanal tek geçiş |
 | `studio` | Stüdyo | Önce özel vokal modeli ile vokal/enstrümantal, sonra enstrümantal üzerinde `BS-Roformer-SW` |
 
-İsteğe bağlı alt ayırma: davul → kick/snare/toms/hihat/ride/crash
-(`MDX23C-DrumSep`), vokal → ana/geri vokal (karaoke modeli).
+Alt ayırma (`presets.SPLITS`): davul → kick/snare/toms/hihat/cymbals
+(`drumsep_5stems_mdx23c_jarredou`), vokal → ana/geri vokal (karaoke modeli), diğer →
+wind/strings/organ/other_rest (`BS-Roformer MVSep Mega 53`: ortak gövde bir kez çalışır,
+üç küçük çıkış katmanı ayrı dosyalardan yüklenir; `backends/direct.py`). Girdi her zaman üst
+kanaldır, son alt kanal artıktır. Çıkışları örtüşen modelde zaman-frekans hücreleri alt
+kanallar arasında paylaştırılır (`backends/sharing.py`), böylece toplam üst kanalı aşmaz.
+Düzeyi eşiğin altında kalan alt kanal üretilmez. `auto_split` açıkken `split_*` seçenekleri
+yok sayılır: boş çıkan üst kanal için model çalıştırılmaz, bölünecek bir yanı olmayan üst
+kanal (ör. geri vokali olmayan vokal) alt kanal üretmez.
 
 Model dosyaları ilk kullanımda indirilir ve `STEMLAB_MODELS` klasöründe saklanır.
 Varsayılan klasörler `src/stemlab/paths.py` içinde tanımlıdır: kök klasör
@@ -58,6 +65,7 @@ kullanır. Kurallar (hizalama, toplam = miks) bu ayırıcıda da geçerlidir.
 
 ```
 stemlab separate sarki.mp3 -o cikti/ --preset studio --split-drums --format wav --bit-depth 24
+stemlab separate sarki.mp3 -o cikti/ --auto --pitch -2      # otomatik bölme, 2 yarım ton pes
 stemlab serve --host 127.0.0.1 --port 8000
 stemlab presets
 ```
@@ -100,15 +108,17 @@ başlatmada diskten geri yüklenir (yarıda kalan iş `error` olur). Aynı anda 
 
 Kanal etiketleri: vocals=Vokal, drums=Davul, bass=Bas, guitar=Gitar,
 piano=Piyano, other=Diğer, kick=Kick, snare=Trampet, toms=Tomlar,
-hihat=Hi-hat, ride=Ride, crash=Crash, lead_vocals=Ana vokal, backing_vocals=Geri vokal.
+hihat=Hi-hat, cymbals=Ziller, ride=Ride, crash=Crash (son ikisi yalnızca eski işlerde),
+lead_vocals=Ana vokal, backing_vocals=Geri vokal, wind=Üflemeliler, strings=Yaylılar,
+organ=Org, other_rest=Diğer (kalan). Tam liste `server/schemas.py` içindedir.
 
 ### Uç noktalar
 
 | Yöntem | Yol | Açıklama |
 |---|---|---|
 | GET | `/api/health` | `{"status":"ok","version":"0.1.0","device":"cpu","device_name":"…","backend":"…"}` |
-| GET | `/api/presets` | `[{"id","label","description","stems":[…],"models":[…],"supports_drum_split","supports_vocal_split","relative_speed"}]` |
-| POST | `/api/jobs` | `multipart/form-data`: `file` (ses dosyası), `options` (JSON metni: `{"preset","split_drums","split_vocals"}`) → `201` + Job. Geçersiz ses dosyası → `400`. |
+| GET | `/api/presets` | `[{"id","label","description","stems":[…],"models":[…],"supports_drum_split","supports_vocal_split","supports_other_split","relative_speed"}]` |
+| POST | `/api/jobs` | `multipart/form-data`: `file` (ses dosyası), `options` (JSON metni: `{"preset","auto_split","split_drums","split_vocals","split_other"}`; hiçbir bölme alanı verilmezse `auto_split` açık sayılır, yalnızca `split_*` verilirse elle seçim geçerlidir; ön ayarın desteklemediği `split_other` → `422`) → `201` + Job. Geçersiz ses dosyası → `400`. |
 | GET | `/api/jobs` | Job listesi, yeniden eskiye |
 | GET | `/api/jobs/{id}` | Job |
 | DELETE | `/api/jobs/{id}` | Çalışıyorsa iptal eder, sonra işi ve dosyalarını siler → `204` |
@@ -120,6 +130,9 @@ hihat=Hi-hat, ride=Ride, crash=Crash, lead_vocals=Ana vokal, backing_vocals=Geri
 | GET | `/api/jobs/{id}/stems/{name}/peaks?points=1200` | `{"points":1200,"peaks":[0..1,…]}` dalga biçimi verisi |
 | GET | `/api/jobs/{id}/stems/{name}/download?format=wav&bit_depth=24` | Tek kanalı dosya olarak indirir |
 | POST | `/api/jobs/{id}/export` | Aşağıdaki gövde → dosya (`Content-Disposition: attachment`) |
+| GET | `/api/jobs/{id}/pitch` | Ton ayarının durumu (aşağıda) |
+| PUT | `/api/jobs/{id}/pitch` | `{"semitones":{"vocals":2.0,…},"preserve_voice":true}` → durum. Bilinmeyen kanal ya da −12…+12 dışı değer → `422`. Üretim arka planda yürür; yeni ayar, süren üretimi iptal eder ama hâlâ gereken kanalları yeniden kullanır. |
+| POST | `/api/jobs/{id}/pitch/cancel` | Süren üretimi bırakır; çalınan ses eski ayarda kalır |
 
 ```jsonc
 // POST /api/jobs/{id}/export gövdesi
@@ -132,9 +145,35 @@ hihat=Hi-hat, ride=Ride, crash=Crash, lead_vocals=Ana vokal, backing_vocals=Geri
   "layout": "separate",                // separate → ZIP (tek kanal seçiliyse doğrudan dosya)
                                        // multichannel → tek çok kanallı WAV/FLAC
                                        // mixdown → gains_db uygulanmış tek stereo dosya
-  "gains_db": {"vocals": -3.0}         // yalnızca mixdown; listede olmayan kanal 0 dB
+  "gains_db": {"vocals": -3.0},        // yalnızca mixdown; listede olmayan kanal 0 dB
+  "pitch": true                        // false = ton değişikliği olmadan
 }
 ```
+
+Bir kanal ile onun alt kanalı aynı miks ya da çok kanallı dosyada istenirse `422` döner
+(ses iki kez sayılırdı).
+
+### Ton değiştirme
+
+`stemlab.pitch.shift(ses, örnek_hızı, yarım_ton, preserve_formants)` süreyi, örnek sayısını ve
+zaman eksenini korur. Rubber Band R3 (`pedalboard`) kullanılır; kitaplığın sabit oranlı
+çağrısı uzun seste zamanı kaydırdığı için (150 sn'de 40–60 ms ölçüldü) ses önce esnetilir,
+sonra `soxr` ile özgün boyuna getirilir ve başlangıç gecikmesi ölçülerek geri alınır. Vokal
+ailesinde ses rengi, kısa süreli tayf zarfı özgün sesinkine getirilerek korunur.
+
+Durum yanıtı: `{"state":"idle|rendering|error","progress","message","applied","requested","versions"}`.
+`applied` çalınan ve dışa aktarılan ayardır; yeni ayar ancak bütün kanalları hazır olunca
+`applied` olur. `versions` sesi değişmiş kanal → sürüm adıdır (`p200` = +2,00 yarım ton,
+`m350` = −3,50, sondaki `f` = ses rengi korunmuş). Kanal ses ve dalga biçimi adresleri
+`?v=<sürüm>` alır; geçerliliğini yitirmiş sürüm `404` döner, böylece tarayıcı eski sesi çalmaz.
+
+Ayar `jobs/<id>/pitch.json`, ses `jobs/<id>/pitch/<kanal>.<sürüm>.{wav,mp3,json}` içinde
+durur; dosyalar geçici adla yazılıp bitince yeniden adlandırılır. Yalnızca geçerli ayarın
+(üretim sürerken istenen ayarın da) dosyaları tutulur. Aynı anda en çok `min(8, çekirdek−1)`
+kanal, 4 GB bellek payı içinde işlenir; ayırma sürerken bu sayı `max(1, çekirdek/4)` olur.
+Kitaplık çağrısı yarıda kesilemez: iptal edilen kanal arka planda biter ve atılır. Sunucu
+üretim sırasında kapanırsa eski ses geçerli kalır, durum `error` olur ve ayarın yeniden
+uygulanması istenir.
 
 ### Sistem ve masaüstü uç noktaları
 

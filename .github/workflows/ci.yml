@@ -74,7 +74,7 @@ jobs:
         run: .\.venv\Scripts\python.exe scripts\ci_run.py "sunucu (Windows, gerçek model)" -- .\.venv\Scripts\python.exe scripts\smoke_server.py --preset fast --seconds 10
       - name: Sunucu duman sınaması (gerçek model, Dengeli ön ayar - varsayılan)
         if: ${{ !cancelled() }}
-        run: .\.venv\Scripts\python.exe scripts\ci_run.py "sunucu (Windows, Dengeli)" -- .\.venv\Scripts\python.exe scripts\smoke_server.py --preset balanced --seconds 10
+        run: .\.venv\Scripts\python.exe scripts\ci_run.py "sunucu (Windows, Dengeli)" -- .\.venv\Scripts\python.exe scripts\smoke_server.py --preset balanced --seconds 10 --auto
       - name: Masaüstü penceresi öz sınaması
         if: ${{ !cancelled() }}
         env:
