@@ -1,14 +1,17 @@
 from __future__ import annotations
 
+import errno
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 from engine_signals import needs_ffmpeg
 
-from stemlab import cli
-from stemlab.engine import get_engine
+from stemlab import cli, gpu_pack
+from stemlab.engine import StemEngine, get_engine
+from stemlab.types import MAIN_STEMS
 
 pytestmark = needs_ffmpeg
 
@@ -69,3 +72,94 @@ def test_legacy_console_encoding(make_wav, tmp_path):
     ):
         run = subprocess.run([*command, *args], env=env, capture_output=True, check=False)
         assert run.returncode == 0, run.stderr.decode("cp437")
+
+
+@pytest.mark.parametrize(
+    "options, text",
+    [
+        (["--layout", "multichannel", "--format", "flac"], "8 kanal"),
+        (["--layout", "multichannel", "--format", "mp3"], "yalnızca WAV ya da FLAC"),
+        (["--sample-rate", "1000"], "örnek hızı"),
+        (["--format", "mp3", "--bitrate", "600"], "bit hızı"),
+        (["--format", "ogg", "--bitrate", "40"], "en az 48"),
+        (["--stems", ","], "seçilmedi"),
+    ],
+)
+def test_bad_export_options_fail_before_separation(
+    make_wav, tmp_path, capsys, monkeypatch, options, text
+):
+    monkeypatch.setattr(StemEngine, "separate", lambda *a, **k: pytest.fail("ayırma başladı"))
+    out = tmp_path / "cikti"
+    assert cli.main(["separate", str(make_wav()), "-o", str(out), *options]) == 1
+    assert text in capsys.readouterr().err
+    assert not out.exists()
+
+
+def test_failed_export_keeps_stems(make_wav, tmp_path, capsys, monkeypatch):
+    def fail(self, stems, out_dir, options):
+        (Path(out_dir) / "sarki - vocals.mp3").write_bytes(b"yarim")
+        raise RuntimeError("ffmpeg mp3 yazamadı")
+
+    monkeypatch.setattr(StemEngine, "export_with_warnings", fail)
+    out = tmp_path / "cikti"
+    source = make_wav(name="sarki.wav")
+    assert cli.main(["separate", str(source), "-o", str(out), "--format", "mp3"]) == 1
+    names = {p.name for p in out.iterdir()}
+    assert names == {f"sarki - {name}.wav" for name in MAIN_STEMS}
+    assert "32 bit WAV olarak çıktı klasöründe bırakıldı" in capsys.readouterr().err
+
+
+def test_existing_files_are_not_overwritten(make_wav, tmp_path):
+    source, out = make_wav(name="a.wav"), tmp_path / "cikti"
+    command = ["separate", str(source), "-o", str(out), "--stems", "vocals, vocals,bass"]
+    assert cli.main(command) == 0
+    first = (out / "a - vocals.wav").stat().st_mtime_ns
+    assert cli.main(command) == 0
+    assert {p.name for p in out.iterdir()} == {
+        "a - vocals.wav", "a - bass.wav", "a (2) - vocals.wav", "a (2) - bass.wav"
+    }  # fmt: skip
+    assert (out / "a - vocals.wav").stat().st_mtime_ns == first
+
+
+@pytest.mark.parametrize(
+    "error, text",
+    [
+        (OSError(errno.ENOSPC, "No space left on device"), "Diskte yer kalmadı"),
+        (PermissionError(errno.EACCES, "Permission denied", "x.wav"), "Erişim izni yok"),
+        (ConnectionError("no route"), "ağ hatası"),
+    ],
+)
+def test_os_errors_are_one_line(make_wav, tmp_path, capsys, monkeypatch, error, text):
+    def fail(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(StemEngine, "separate", fail)
+    assert cli.main(["separate", str(make_wav()), "-o", str(tmp_path / "o")]) == 1
+    assert capsys.readouterr().err.strip().splitlines() == [
+        line for line in [f"Hata: {cli._describe(error)}"] if text in line
+    ]
+
+
+def test_output_path_is_a_file(make_wav, tmp_path, capsys):
+    target = tmp_path / "dosya"
+    target.write_text("x", encoding="utf-8")
+    assert cli.main(["separate", str(make_wav()), "-o", str(target)]) == 1
+    assert "Çıktı yolu bir klasör değil" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("broken", [False, True])
+def test_gpu_pack_is_checked_first(monkeypatch, broken, capsys):
+    calls = []
+
+    def ensure():
+        calls.append("gpu")
+        if broken:
+            raise RuntimeError("bozuk paket")
+        return False
+
+    monkeypatch.setattr(gpu_pack, "ensure_usable", ensure)
+    monkeypatch.setattr(cli, "_serve", lambda args: calls.append("serve") or 0)
+    monkeypatch.setattr(cli, "_separate", lambda args: calls.append("separate") or 0)
+    assert cli.main(["serve"]) == 0
+    assert cli.main(["separate", "a", "-o", "b"]) == 0
+    assert calls == ["gpu", "serve", "gpu", "separate"]

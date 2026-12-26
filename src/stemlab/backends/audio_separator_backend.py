@@ -20,6 +20,7 @@ from typing import Any
 import numpy as np
 
 from .. import paths
+from ..gpu_pack import _pid_alive
 from ..models import MODELS
 from .base import FractionCallback, MessageCallback, check_cancel, run_chunked
 
@@ -63,6 +64,37 @@ def _download_hook(
         yield
     finally:
         module.tqdm = original
+
+
+def _offline_message(model: str) -> str:
+    return (
+        f"Model indirilemedi: {MODELS[model].filename}. Modeller ilk kullanımda bir kez indirilir "
+        "ve bunun için internet bağlantısı gerekir; bağlantıyı denetleyip yeniden deneyin."
+    )
+
+
+def _mono_stats(mix: np.ndarray, block: int = 1 << 20) -> tuple[float, float]:
+    """Kanalların ortalamasının ortalama ve standart sapması; dizi belleğe tümüyle alınmaz."""
+    length = mix.shape[1]
+    if not length:
+        return 0.0, 1e-8
+
+    def mono(start: int) -> np.ndarray:
+        return np.asarray(mix[:, start : start + block]).mean(axis=0, dtype=np.float64)
+
+    starts = range(0, length, block)
+    mean = sum(float(mono(s).sum()) for s in starts) / length
+    variance = sum(float(np.square(mono(s) - mean).sum()) for s in starts) / length
+    return mean, max(variance**0.5, 1e-8)
+
+
+def _remove_stale_downloads(directory: Path) -> None:
+    """Yarıda kesilmiş süreçlerden kalan ``<model>.<süreç no>.partial`` dosyalarını siler."""
+    for path in directory.glob("*.partial"):
+        owner = path.name.removesuffix(".partial").rpartition(".")[2]
+        if owner.isdigit() and not _pid_alive(int(owner)):
+            with contextlib.suppress(OSError):  # başka biri silmiş ya da hâlâ açık olabilir
+                path.unlink()
 
 
 class AudioSeparatorBackend:
@@ -130,6 +162,7 @@ class AudioSeparatorBackend:
         notify: MessageCallback | None,
         cancel: threading.Event | None,
     ) -> Any:
+        import requests
         import torch
 
         separator = self._get_separator()
@@ -139,12 +172,18 @@ class AudioSeparatorBackend:
         self._unload()
         separator.torch_device = torch.device(device)
         with _download_hook(notify, cancel):
-            separator.download_model_files(MODELS[model].filename)
+            _remove_stale_downloads(paths.models_dir())
+            try:
+                separator.download_model_files(MODELS[model].filename)
+            except (requests.RequestException, RuntimeError) as exc:
+                raise RuntimeError(_offline_message(model)) from exc
             check_cancel(cancel)
             if notify:
                 notify("Model yükleniyor…")
             try:
                 separator.load_model(MODELS[model].filename, force_reload=True)
+            except requests.RequestException as exc:
+                raise RuntimeError(_offline_message(model)) from exc
             except SystemExit as exc:  # paket bozuk model dosyasında sys.exit çağırıyor
                 raise RuntimeError(
                     f"Model yüklenemedi: {MODELS[model].filename}. Dosya bozuk olabilir; "
@@ -181,6 +220,7 @@ class AudioSeparatorBackend:
         progress: FractionCallback | None = None,
         notify: MessageCallback | None = None,
         cancel: threading.Event | None = None,
+        on_invalid: MessageCallback | None = None,
     ) -> dict[str, np.ndarray]:
         import torch
 
@@ -197,7 +237,8 @@ class AudioSeparatorBackend:
             with torch.inference_mode():
                 estimates = run_chunked(
                     mix, names, infer, workdir,
-                    overlap=overlap or 2, progress=progress, cancel=cancel, **settings,
+                    overlap=overlap or 2, progress=progress, cancel=cancel,
+                    on_invalid=on_invalid, **settings,
                 )  # fmt: skip
         return {name: estimates[name] for name in MODELS[model].stems}
 
@@ -251,9 +292,7 @@ class AudioSeparatorBackend:
         weights = weights / weights.sum(axis=0, keepdims=True)
         chunk = min(int(float(m.segment) * m.samplerate) for m in members)
 
-        mono = np.asarray(mix, dtype=np.float32).mean(axis=0)
-        mean = float(mono.mean()) if mono.size else 0.0
-        std = max(float(mono.std()) if mono.size else 0.0, 1e-8)
+        mean, std = _mono_stats(mix)
 
         def infer(part: np.ndarray) -> np.ndarray:
             x = ((torch.from_numpy(part) - mean) / std)[None].to(device)
@@ -266,4 +305,5 @@ class AudioSeparatorBackend:
             assert total is not None
             return total * std
 
-        return list(bag.sources), infer, {"chunk": chunk}
+        # Kısa parça ortalama değerle uzatılır: ölçeklemeden sonra sessizliğe karşılık gelir.
+        return list(bag.sources), infer, {"chunk": chunk, "pad_value": mean}

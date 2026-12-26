@@ -65,6 +65,7 @@ class FakeBackend:
         progress: FractionCallback | None = None,
         notify: MessageCallback | None = None,
         cancel: threading.Event | None = None,
+        on_invalid: MessageCallback | None = None,
     ) -> dict[str, np.ndarray]:
         stems = list(MODELS[model].stems)
         masks: dict[int, np.ndarray] = {}
@@ -79,7 +80,7 @@ class FakeBackend:
 
         return run_chunked(
             mix, stems, infer, workdir,
-            chunk=_CHUNK, overlap=2, progress=progress, cancel=cancel,
+            chunk=_CHUNK, overlap=2, progress=progress, cancel=cancel, on_invalid=on_invalid,
         )  # fmt: skip
 
     def release(self) -> None:

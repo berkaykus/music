@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import logging
 import math
+import os
+import shutil
 import tempfile
 import threading
 import time
@@ -17,7 +19,7 @@ from . import audio
 from .backends.base import MODEL_SAMPLE_RATE, Backend, check_cancel
 from .models import MODELS
 from .presets import DRUM_SPLIT, PRESETS, VOCAL_SPLIT, Pass
-from .scratch import release_frames, remove, scratch_array
+from .scratch import DiskSpaceError, release_frames, remove, scratch_array
 from .types import (
     DRUM_SUBSTEMS,
     MAIN_STEMS,
@@ -65,10 +67,6 @@ class _Progress:
         self._last, self._sent = value, event
         self._callback(ProgressEvent(value, *event))
 
-    def finish(self) -> None:
-        if self._callback is not None:
-            self._callback(ProgressEvent(1.0, "finalize", "Tamamlandı"))
-
 
 class _Job:
     def __init__(
@@ -84,9 +82,10 @@ class _Job:
         self.device = device
         self.progress = progress
         self.cancel = cancel
+        self.invalid: set[str] = set()  # modelin NaN/sonsuz ürettiği kanallar
 
-    def run_pass(self, step: Pass, mix: np.ndarray) -> dict[str, np.ndarray]:
-        """Modeli çalıştırır.
+    def run_pass(self, step: Pass, mix: np.ndarray, used: set[str]) -> dict[str, np.ndarray]:
+        """Modeli çalıştırır; ``used`` sonucu kullanılacak kanallardır.
 
         Bazı modellerin sonucu giriş düzeyine bağlıdır. Giriş, tepesi 0,5–1 aralığına
         gelecek biçimde 2'nin kuvvetiyle çarpılır ve çıkış aynı sayıya bölünür; kayan
@@ -98,12 +97,21 @@ class _Job:
         if shift:
             source = scratch_array(self.workdir, mix.shape)
             _transform(source, lambda s: np.ldexp(mix[:, s], shift))
+        invalid: set[str] = set()
         estimates = self.backend.run(
             step.model, source, self.workdir,
             device=self.device, overlap=step.overlap, cancel=self.cancel,
             progress=self.progress.update,
             notify=lambda message: self.progress.update(0.0, message),
+            on_invalid=invalid.add,
         )  # fmt: skip
+        for name, estimate in estimates.items():
+            for s in _slices(estimate.shape[1]):
+                block = estimate[:, s]
+                if not np.isfinite(block).all():
+                    estimate[:, s] = audio.finite(block)
+                    invalid.add(name)
+        self.invalid |= invalid & used
         if shift:
             for estimate in estimates.values():
                 _transform(estimate, lambda s, e=estimate: np.ldexp(e[:, s], -shift))
@@ -123,7 +131,9 @@ def _transform(target: np.ndarray, compute: Callable[[slice], np.ndarray]) -> No
         target[:, s] = compute(s)
 
 
-def _to_model_rate(source: np.ndarray, rate: int, workdir: Path) -> np.ndarray:
+def _to_model_rate(
+    source: np.ndarray, rate: int, workdir: Path, cancel: threading.Event | None = None
+) -> np.ndarray:
     """(n, kanal) kaynak → (2, m) 44,1 kHz model girişi; mono çiftlenir."""
     frames, channels = source.shape
     length = audio.resampled_length(frames, rate, MODEL_SAMPLE_RATE)
@@ -131,6 +141,7 @@ def _to_model_rate(source: np.ndarray, rate: int, workdir: Path) -> np.ndarray:
     offset = 0
     stream = audio.resample(audio.blocks(source), rate, MODEL_SAMPLE_RATE, channels, length)
     for block in stream:
+        check_cancel(cancel)
         result[:, offset : offset + len(block)] = block.T  # mono: (1, n) iki kanala yayılır
         offset += len(block)
     return result
@@ -199,7 +210,8 @@ def _reconstruction_error_db(stems: list[StemFile], source: np.ndarray) -> float
     worst, offset = 0.0, 0
     for parts in zip(*(audio.read_blocks(stem.path) for stem in stems), strict=True):
         total = np.sum(np.stack(parts), axis=0, dtype=np.float64)
-        worst = max(worst, float(np.abs(total - source[offset : offset + len(total)]).max()))
+        gap = float(np.abs(total - source[offset : offset + len(total)]).max())
+        worst = max(worst, gap if math.isfinite(gap) else math.inf)
         offset += len(total)
     if offset != source.shape[0]:
         raise RuntimeError("Kanal uzunluğu kaynakla eşleşmiyor.")
@@ -220,7 +232,7 @@ def _estimate_main(job: _Job, passes: tuple[Pass, ...], mix: np.ndarray, seconds
         if step.source == "instrumental":
             source = scratch_array(job.workdir, mix.shape)
             _transform(source, lambda s: mix[:, s] - results["vocals"][:, s])
-        estimates = job.run_pass(step, source)
+        estimates = job.run_pass(step, source, set(step.take) - {MAIN_STEMS[-1]})
         for name, weight in step.take.items():
             estimate = estimates[name]
             if name not in results:
@@ -242,6 +254,55 @@ def _pass_cost(step: Pass, seconds: float) -> float:
     return 2.0 + MODELS[step.model].cost * step.overlap / 2 * max(seconds, 3.0)
 
 
+def stem_names(options: SeparationOptions) -> list[str]:
+    """Bu seçeneklerle üretilecek kanallar, yazılma sırasıyla."""
+    names = list(MAIN_STEMS)
+    if options.split_drums:
+        names += DRUM_SUBSTEMS
+    if options.split_vocals:
+        names += VOCAL_SUBSTEMS
+    return names
+
+
+def scratch_bytes(info: AudioInfo, options: SeparationOptions) -> int:
+    """İşin diskte aynı anda tutacağı en çok yer (bayt).
+
+    Ara diziler iş bitene kadar silinmez; bu yüzden her adımın yazdığı toplanır.
+    """
+    stereo = 2 * 4  # (2, n) float32, örnek başına bayt
+    at_source = 4 * min(info.channels, 2) * info.duration * info.sample_rate
+    at_model = stereo * info.duration * MODEL_SAMPLE_RATE
+
+    def model(step: Pass) -> float:
+        # Düzeyi ayarlanmış giriş ve modelin bütün çıkışları (en az iki kanal varsayılır).
+        return (1 + max(len(MODELS[step.model].stems), 2)) * at_model
+
+    total = at_source + at_model  # çözülmüş kaynak ve model girişi
+    for step in PRESETS[options.preset].passes:
+        total += model(step) + (at_model if step.source == "instrumental" else 0)
+    total += (2 + len(MAIN_STEMS)) * at_source  # float64 toplam ve kanal dosyaları
+    for wanted, step, names in (
+        (options.split_drums, DRUM_SPLIT, DRUM_SUBSTEMS),
+        (options.split_vocals, VOCAL_SPLIT, VOCAL_SUBSTEMS),
+    ):
+        if wanted:
+            total += model(step) + (3 + len(names)) * at_source
+    return int(total)
+
+
+def _check_disk_space(out_dir: Path, info: AudioInfo, options: SeparationOptions) -> None:
+    need, free = scratch_bytes(info, options), shutil.disk_usage(out_dir).free
+    if free < need:
+        raise DiskSpaceError(
+            f"Diskte yeterli yer yok: bu iş için yaklaşık {_gb(need)} GB boş alan gerekiyor, "
+            f"{_gb(free)} GB var ({out_dir}). Yer açın ya da alt ayırmaları kapatın."
+        )
+
+
+def _gb(size: int) -> str:
+    return f"{size / 1e9:.1f}".replace(".", ",")
+
+
 def separate(
     backend: Backend,
     input_path: Path,
@@ -254,18 +315,34 @@ def separate(
     if options.preset not in PRESETS:
         raise ValueError(f"Bilinmeyen ön ayar: {options.preset}")
     device = backend.resolve_device(options.device)
-    info = audio.probe(input_path)
+    details = audio.probe_details(input_path)
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    for name in stem_names(options):
+        target = out_dir / f"{name}.wav"
+        if target.exists() and target.samefile(input_path):
+            raise ValueError(
+                f"Çıktı dosyası kaynak dosyanın üzerine yazılacaktı: {target}. "
+                "Başka bir çıktı klasörü seçin."
+            )
+    _check_disk_space(out_dir, details.info, options)
     workdir = Path(tempfile.mkdtemp(dir=out_dir, prefix=".work-"))
     leftovers = [workdir]
     try:
-        return _separate(
-            backend, input_path, out_dir, workdir, info, device, options, progress, cancel
-        )
+        # Kanallar önce iş klasörüne yazılır: hata ya da iptalde out_dir'de önceden bulunan
+        # aynı adlı dosyalara dokunulmamış olur.
+        result = _separate(backend, input_path, workdir, details, device, options, progress, cancel)
+        check_cancel(cancel)
+        for index, stem in enumerate(result.stems):
+            target = out_dir / stem.path.name
+            os.replace(stem.path, target)
+            leftovers.append(target)
+            result.stems[index] = replace(stem, path=target)
+        leftovers = [workdir]
+        if progress is not None:
+            progress(ProgressEvent(1.0, "finalize", "Tamamlandı"))
+        return result
     except BaseException as error:
-        names = (*MAIN_STEMS, *DRUM_SUBSTEMS, *VOCAL_SUBSTEMS)
-        leftovers += [out_dir / f"{name}.wav" for name in names]
         release_frames(error)
         raise
     finally:
@@ -275,15 +352,17 @@ def separate(
 def _separate(
     backend: Backend,
     input_path: Path,
-    out_dir: Path,
     workdir: Path,
-    info: AudioInfo,
+    details: audio.SourceDetails,
     device: str,
     options: SeparationOptions,
     progress: ProgressCallback | None,
     cancel: threading.Event | None,
 ) -> SeparationResult:
     started = time.monotonic()
+    info = details.info
+    out_dir = workdir / "stems"
+    out_dir.mkdir()
     preset = PRESETS[options.preset]
 
     splits: list[tuple[str, str, str, Pass, tuple[str, ...]]] = []
@@ -306,7 +385,8 @@ def _separate(
     written: list[StemFile] = []
     check_cancel(cancel)
     tracker.begin("decode", "Dosya okunuyor…", io_cost)
-    source = audio.decode(input_path, info, workdir)
+    source, decode_warnings = audio.decode(input_path, details, workdir, cancel)
+    warnings += decode_warnings
     frames = source.shape[0]
     rate = info.sample_rate
     info = replace(info, duration=frames / rate)
@@ -315,11 +395,16 @@ def _separate(
             f"Kaynak {info.channels} kanallı; stereoya indirilerek işlendi. "
             "Kanalların toplamı stereo indirgemeye eşittir."
         )
+    if details.audio_streams > 1:
+        warnings.append(
+            f"Dosyada {details.audio_streams} ses akışı var; yalnızca birincisi işlendi."
+        )
     meter = audio.Meter(rate)
     for block in audio.blocks(source):
+        check_cancel(cancel)
         meter.add(block)
     reference_db = meter.loudest_db
-    mix = _to_model_rate(source, rate, workdir)
+    mix = _to_model_rate(source, rate, workdir, cancel)
     seconds = info.duration
     job = _Job(backend, workdir, device, tracker, cancel)
 
@@ -351,7 +436,7 @@ def _separate(
             empty = scratch_array(workdir, mix.shape)
             parts = {name: empty for name in names[:-1]}
         else:
-            parts = job.run_pass(step, estimates[parent_name])
+            parts = job.run_pass(step, estimates[parent_name], set(names[:-1]))
         written += _write_group(
             parts, names, parent, rate, out_dir, workdir, parent_name, reference_db, cancel
         )
@@ -360,7 +445,12 @@ def _separate(
     error_db = _reconstruction_error_db(main, source)
     used = [] if silent_source else [MODELS[p.model].filename for p in preset.passes]
     used += [MODELS[s[3].model].filename for s in splits if not by_name[s[0]].silent]
-    tracker.finish()
+    warnings += [
+        f"{name}: model bu kanalın bir bölümünde geçersiz değer üretti; o bölüm sıfırlandı ve "
+        "sesi artık kanalda kaldı."
+        for name in (*MAIN_STEMS, *DRUM_SUBSTEMS, *VOCAL_SUBSTEMS)
+        if name in job.invalid
+    ]
     return SeparationResult(
         source=info,
         stems=written,

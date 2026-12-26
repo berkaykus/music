@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import logging
+import math
+import os
 import shutil
 import sys
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 
-from . import __version__, paths
+from . import __version__, export, paths
+from .scratch import DiskSpaceError
 from .types import (
     DRUM_SUBSTEMS,
     MAIN_STEMS,
@@ -25,6 +30,8 @@ def _gain(text: str) -> tuple[str, float]:
     name, _, value = text.partition("=")
     try:
         if name not in MAIN_STEMS + DRUM_SUBSTEMS + VOCAL_SUBSTEMS:
+            raise ValueError
+        if not math.isfinite(float(value)):
             raise ValueError
         return name, float(value)
     except ValueError:
@@ -83,18 +90,52 @@ def _print_progress(event: ProgressEvent) -> None:
         print(line, file=sys.stderr, flush=True)
 
 
+def _free_name(names: list[str], out_dir: Path, options: ExportOptions) -> str:
+    """Var olan hiçbir dosyanın üzerine yazmayan dosya adı öneki: "şarkı", "şarkı (2)", …"""
+    base, number = options.base_name, 1
+    while True:
+        candidate = base if number == 1 else f"{export.safe_name(base)[:80]} ({number})"
+        planned = export.output_paths(names, out_dir, replace(options, base_name=candidate))
+        if not any(path.exists() for path in planned):
+            return candidate
+        number += 1
+
+
+def _use_gpu_pack() -> None:
+    """Kurulu NVIDIA paketini torch yüklenmeden önce dener; sorun olursa işlemciyle sürer."""
+    try:
+        from . import gpu_pack
+
+        gpu_pack.ensure_usable()
+    except Exception as exc:  # noqa: BLE001
+        print(f"Uyarı: NVIDIA hızlandırma paketi denetlenemedi: {exc}", file=sys.stderr)
+
+
+def _describe(error: BaseException) -> str:
+    """Hatanın tek satırlık Türkçe açıklaması."""
+    if isinstance(error, DiskSpaceError) or not isinstance(error, OSError):
+        return str(error) or type(error).__name__
+    if error.errno == errno.ENOSPC or getattr(error, "winerror", None) in (39, 112):
+        text = "Diskte yer kalmadı"
+    elif isinstance(error, PermissionError):
+        text = "Erişim izni yok ya da dosya başka bir programda açık"
+    elif isinstance(error, (FileExistsError, NotADirectoryError)):
+        text = "Çıktı yolu bir klasör değil"
+    elif isinstance(error, FileNotFoundError):
+        text = "Dosya ya da klasör bulunamadı"
+    else:
+        text = f"Dosya ya da ağ hatası ({error.strerror or error})"
+    return f"{text}: {error.filename}" if error.filename else f"{text}."
+
+
 def _separate(args: argparse.Namespace) -> int:
+    from . import pipeline
     from .engine import StemEngine, get_engine
 
-    engine = get_engine()
-    assert isinstance(engine, StemEngine)
-    produced = list(MAIN_STEMS)
-    if args.split_drums:
-        produced += DRUM_SUBSTEMS
-    if args.split_vocals:
-        produced += VOCAL_SUBSTEMS
-    if args.stems:
-        wanted = [name.strip() for name in args.stems.split(",") if name.strip()]
+    options = SeparationOptions(args.preset, args.split_drums, args.split_vocals, args.device)
+    produced = pipeline.stem_names(options)
+    if args.stems is not None:
+        wanted = list(dict.fromkeys(n.strip() for n in args.stems.split(",") if n.strip()))
         unknown = [name for name in wanted if name not in produced]
         if unknown:
             raise ValueError(f"Bu ayarla üretilmeyen kanal: {', '.join(unknown)}")
@@ -102,14 +143,6 @@ def _separate(args: argparse.Namespace) -> int:
         wanted = produced
     else:
         wanted = list(MAIN_STEMS)  # alt kanallar üst kanalla birlikte iki kez sayılmasın
-    if not args.input.is_file():
-        raise ValueError(f"Dosya bulunamadı: {args.input}")
-
-    if not all(shutil.which(tool) for tool in (paths.ffmpeg_exe(), paths.ffprobe_exe())):
-        raise ValueError("ffmpeg/ffprobe bulunamadı; ffmpeg kurun.")
-
-    args.output.mkdir(parents=True, exist_ok=True)
-    options = SeparationOptions(args.preset, args.split_drums, args.split_vocals, args.device)
     export_options = ExportOptions(
         format=args.format,
         bit_depth=args.bit_depth,
@@ -120,6 +153,19 @@ def _separate(args: argparse.Namespace) -> int:
         dither=not args.no_dither,
         base_name=args.input.stem,
     )
+    # Ayırma dakikalar sürer; dışa aktarma isteğindeki hatalar ondan önce bildirilmeli.
+    export.check(wanted, export_options)
+    if not args.input.is_file():
+        raise ValueError(f"Dosya bulunamadı: {args.input}")
+    if not all(shutil.which(tool) for tool in (paths.ffmpeg_exe(), paths.ffprobe_exe())):
+        raise ValueError("ffmpeg/ffprobe bulunamadı; ffmpeg kurun.")
+
+    engine = get_engine()
+    assert isinstance(engine, StemEngine)
+    export.check(wanted, export_options, engine.probe(args.input))
+
+    args.output.mkdir(parents=True, exist_ok=True)
+    failure: Exception | None = None
     with tempfile.TemporaryDirectory(
         dir=args.output, prefix=".stemlab-", ignore_cleanup_errors=True
     ) as tmp:
@@ -128,7 +174,20 @@ def _separate(args: argparse.Namespace) -> int:
             print(file=sys.stderr)
         by_name = {stem.name: stem for stem in result.stems}
         chosen = [by_name[name] for name in wanted]
-        files, warnings = engine.export_with_warnings(chosen, args.output, export_options)
+        export_options.base_name = _free_name(wanted, args.output, export_options)
+        warnings: list[str] = []
+        try:
+            files, warnings = engine.export_with_warnings(chosen, args.output, export_options)
+        except Exception as exc:  # noqa: BLE001 - uzun süren ayırmanın sonucu yitirilmesin
+            failure = exc
+            # Bu adlar az önce boştu; var olanlar yarıda kalan aktarımın dosyalarıdır.
+            for path in export.output_paths(wanted, args.output, export_options):
+                path.unlink(missing_ok=True)
+            raw = ExportOptions(format="wav", base_name=args.input.stem)
+            raw.base_name = _free_name(produced, args.output, raw)
+            files = export.output_paths(produced, args.output, raw)
+            for name, target in zip(produced, files, strict=True):
+                os.replace(by_name[name].path, target)
 
     for stem in result.stems:
         note = "  (boş)" if stem.silent else ""
@@ -142,6 +201,13 @@ def _separate(args: argparse.Namespace) -> int:
         print(f"Uyarı: {message}", file=sys.stderr)
     for path in files:
         print(path)
+    if failure is not None:
+        print(
+            f"Hata: dışa aktarılamadı: {_describe(failure)}\n"
+            "Ayrılan kanallar 32 bit WAV olarak çıktı klasöründe bırakıldı.",
+            file=sys.stderr,
+        )
+        return 1
     return 0
 
 
@@ -176,6 +242,8 @@ def main(argv: list[str] | None = None) -> int:
             stream.reconfigure(errors="replace")
     logging.basicConfig(level=logging.ERROR, format="%(levelname)s: %(message)s")
     try:
+        if args.command in ("separate", "serve"):
+            _use_gpu_pack()
         if args.command == "separate":
             return _separate(args)
         if args.command == "serve":
@@ -184,8 +252,8 @@ def main(argv: list[str] | None = None) -> int:
     except (KeyboardInterrupt, JobCancelled):
         print("\nİptal edildi.", file=sys.stderr)
         return 130
-    except (ValueError, RuntimeError) as exc:
-        print(f"\nHata: {exc}", file=sys.stderr)
+    except (ValueError, RuntimeError, OSError) as exc:
+        print(f"\nHata: {_describe(exc)}", file=sys.stderr)
         return 1
 
 

@@ -48,11 +48,13 @@ class Backend(Protocol):
         progress: FractionCallback | None = None,
         notify: MessageCallback | None = None,
         cancel: threading.Event | None = None,
+        on_invalid: MessageCallback | None = None,
     ) -> dict[str, np.ndarray]:
         """``mix`` (2, n; 44,1 kHz; float32) üzerinde modeli çalıştırır.
 
         Dönen her dizi (2, n) boyutunda, girişle aynı kazançtadır. Anahtarlar
-        stemlab kanal adlarıdır.
+        stemlab kanal adlarıdır. Model bir parçada NaN ya da sonsuz üretirse o parça
+        kanalda sıfırlanır ve ``on_invalid`` kanal adıyla çağrılır.
         """
         ...
 
@@ -82,11 +84,13 @@ def run_chunked(
     pad_multiple: int = 1,
     progress: FractionCallback | None = None,
     cancel: threading.Event | None = None,
+    on_invalid: MessageCallback | None = None,
+    pad_value: float = 0.0,
 ) -> dict[str, np.ndarray]:
     """``infer`` işlevini Hann pencereli, örtüşen parçalara uygular.
 
     ``infer``: (2, m) → (len(stems), 2, m). Parçadan kısa girişler ``min_chunk`` ve
-    ``pad_multiple`` değerlerine göre sıfırla uzatılır, sonra geri kırpılır.
+    ``pad_multiple`` değerlerine göre ``pad_value`` ile uzatılır, sonra geri kırpılır.
     """
     length = mix.shape[1]
     chunk = max(chunk, 1)
@@ -110,8 +114,15 @@ def run_chunked(
         part = np.array(mix[:, start : start + chunk], dtype=np.float32)
         valid = part.shape[1]
         if valid < chunk:
-            part = np.pad(part, ((0, 0), (0, chunk - valid)))
+            part = np.pad(part, ((0, 0), (0, chunk - valid)), constant_values=pad_value)
         estimate = infer(part)
+        if not np.isfinite(estimate).all():
+            estimate = np.array(estimate)
+            for name, stem in zip(stems, estimate, strict=False):
+                if not np.isfinite(stem).all():
+                    stem[...] = 0.0
+                    if on_invalid:
+                        on_invalid(name)
         # Bazı modellerin ISTFT çıktısı birkaç örnek kısa olabilir.
         usable = min(valid, estimate.shape[-1])
         acc[..., start : start + usable] += estimate[..., :usable] * window[:usable]

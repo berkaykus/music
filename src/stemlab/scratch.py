@@ -7,6 +7,7 @@ olması gerekir. ``release_frames`` bir hatanın iz kaydında tutulan yerel değ
 
 from __future__ import annotations
 
+import errno
 import gc
 import logging
 import os
@@ -23,6 +24,16 @@ log = logging.getLogger(__name__)
 
 # Hâlâ açık eşlemeler; testler silme anında boş olduğunu doğrular.
 live_maps: weakref.WeakSet = weakref.WeakSet()
+
+
+class DiskSpaceError(OSError):
+    """Diskte yer kalmadı; ``errno`` ENOSPC'dir, iletisi kullanıcıya gösterilebilir."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(errno.ENOSPC, message)
+
+    def __str__(self) -> str:
+        return str(self.strerror)
 
 
 def map_file(path: Path, shape: tuple[int, ...], dtype: type, mode: str) -> np.ndarray:
