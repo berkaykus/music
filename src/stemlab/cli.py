@@ -16,20 +16,20 @@ from pathlib import Path
 from . import __version__, export, paths
 from .scratch import DiskSpaceError
 from .types import (
-    DRUM_SUBSTEMS,
     MAIN_STEMS,
-    VOCAL_SUBSTEMS,
+    SUBSTEM_PARENTS,
     ExportOptions,
     JobCancelled,
     ProgressEvent,
     SeparationOptions,
+    StemFile,
 )
 
 
 def _gain(text: str) -> tuple[str, float]:
     name, _, value = text.partition("=")
     try:
-        if name not in MAIN_STEMS + DRUM_SUBSTEMS + VOCAL_SUBSTEMS:
+        if name not in (*MAIN_STEMS, *SUBSTEM_PARENTS):
             raise ValueError
         if not math.isfinite(float(value)):
             raise ValueError
@@ -38,6 +38,16 @@ def _gain(text: str) -> tuple[str, float]:
         raise argparse.ArgumentTypeError(
             f"beklenen biçim KANAL=dB, ör. vocals=-3 ({text!r})"
         ) from None
+
+
+def _semitones(text: str) -> float:
+    try:
+        value = float(text)
+    except ValueError:
+        value = math.nan
+    if not -12 <= value <= 12:
+        raise argparse.ArgumentTypeError("-12 ile 12 arasında bir sayı olmalı")
+    return value
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -53,6 +63,23 @@ def _parser() -> argparse.ArgumentParser:
     sep.add_argument("--preset", choices=("fast", "balanced", "studio"), default="balanced")
     sep.add_argument("--split-drums", action="store_true", help="davulu parçalarına da ayır")
     sep.add_argument("--split-vocals", action="store_true", help="ana/geri vokali de ayır")
+    sep.add_argument(
+        "--split-other", action="store_true",
+        help="diğer kanalından üflemeli, yaylı ve orgu da ayır",
+    )  # fmt: skip
+    sep.add_argument(
+        "--auto", action="store_true",
+        help="bulunan her enstrümanı kendiliğinden alt kanallarına ayır (--split-* yok sayılır)",
+    )  # fmt: skip
+    sep.add_argument(
+        "--pitch", type=_semitones, default=0.0, metavar="YARIM_TON",
+        help="tonu değiştir, süre aynı kalır (-12..12, kesirli olabilir); davullar değişmez",
+    )  # fmt: skip
+    sep.add_argument("--pitch-drums", action="store_true", help="davulların tonunu da değiştir")
+    sep.add_argument(
+        "--plain-voice", action="store_true",
+        help="ton değişirken vokalin ses rengini koruma",
+    )  # fmt: skip
     sep.add_argument("--device", choices=("auto", "cpu", "cuda", "mps"), default="auto")
     sep.add_argument("--stems", help="yazılacak kanallar, virgülle (varsayılan: tümü)")
     sep.add_argument(
@@ -101,6 +128,39 @@ def _free_name(names: list[str], out_dir: Path, options: ExportOptions) -> str:
         number += 1
 
 
+def _family(name: str) -> str:
+    """Kanalın en üstteki atası (ör. kick → drums)."""
+    seen = {name}
+    while (parent := SUBSTEM_PARENTS.get(name)) is not None and parent not in seen:
+        seen.add(parent)
+        name = parent
+    return name
+
+
+def _shift(
+    stems: list[StemFile], semitones: float, drums: bool, keep_voice: bool, folder: Path
+) -> list[StemFile]:
+    """Kanalların tonu değiştirilmiş kopyalarını ``folder`` içine yazar; boş kanal ve
+    (istenmedikçe) davullar olduğu gibi kalır."""
+    import soundfile as sf
+
+    from . import audio, pitch
+
+    shifted: list[StemFile] = []
+    for stem in stems:
+        family = _family(stem.name)
+        if stem.silent or (family == "drums" and not drums):
+            shifted.append(stem)
+            continue
+        print(f"Ton değiştiriliyor: {stem.name}", file=sys.stderr)
+        data, rate = sf.read(str(stem.path), dtype="float32", always_2d=True)
+        result = pitch.shift(data, rate, semitones, keep_voice and family == "vocals")
+        target = folder / f"ton {stem.name}.wav"
+        meter = audio.write_float_wav(target, [result], rate, data.shape[1], len(data))
+        shifted.append(replace(stem, path=target, peak=meter.peak, rms_db=meter.rms_db))
+    return shifted
+
+
 def _use_gpu_pack() -> None:
     """Kurulu NVIDIA paketini torch yüklenmeden önce dener; sorun olursa işlemciyle sürer."""
     try:
@@ -132,7 +192,14 @@ def _separate(args: argparse.Namespace) -> int:
     from . import pipeline
     from .engine import StemEngine, get_engine
 
-    options = SeparationOptions(args.preset, args.split_drums, args.split_vocals, args.device)
+    options = SeparationOptions(
+        args.preset,
+        args.split_drums,
+        args.split_vocals,
+        args.device,
+        split_other=args.split_other,
+        auto_split=args.auto,
+    )
     produced = pipeline.stem_names(options)
     if args.stems is not None:
         wanted = list(dict.fromkeys(n.strip() for n in args.stems.split(",") if n.strip()))
@@ -173,7 +240,17 @@ def _separate(args: argparse.Namespace) -> int:
         if sys.stderr.isatty():
             print(file=sys.stderr)
         by_name = {stem.name: stem for stem in result.stems}
+        # Şarkıda bulunmayan enstrümanın alt kanalı üretilmez.
+        missing = [name for name in wanted if name not in by_name]
+        if missing and args.stems is not None:
+            print(f"Uyarı: bu şarkıda bulunamadı: {', '.join(missing)}", file=sys.stderr)
+        wanted = [name for name in wanted if name in by_name]
+        produced = [stem.name for stem in result.stems]
+        if not wanted:
+            raise ValueError("İstenen kanalların hiçbiri bu şarkıda bulunamadı.")
         chosen = [by_name[name] for name in wanted]
+        if args.pitch:
+            chosen = _shift(chosen, args.pitch, args.pitch_drums, not args.plain_voice, Path(tmp))
         export_options.base_name = _free_name(wanted, args.output, export_options)
         warnings: list[str] = []
         try:

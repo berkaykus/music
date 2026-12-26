@@ -6,6 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import numpy as np
 import pytest
 from engine_signals import needs_ffmpeg
 
@@ -29,9 +30,54 @@ def test_separate(make_wav, tmp_path, capsys):
     code = cli.main(["separate", str(make_wav()), "-o", str(out), "--split-drums",
                      "--format", "flac", "--preset", "fast"])  # fmt: skip
     assert code == 0
-    assert len(list(out.iterdir())) == 12
+    assert len(list(out.iterdir())) == 11
     assert (out / "kaynak - hihat.flac").exists()
     assert "toplam hatası" in capsys.readouterr().out
+
+
+def test_auto(make_wav, tmp_path, capsys):
+    out = tmp_path / "cikti"
+    assert cli.main(["separate", str(make_wav()), "-o", str(out), "--auto"]) == 0
+    names = {p.stem.removeprefix("kaynak - ") for p in out.iterdir()}
+    assert {*MAIN_STEMS, "kick", "lead_vocals", "wind", "other_rest"} <= names
+
+
+def test_pitch(make_wav, tmp_path, capsys):
+    """--pitch davul dışındaki kanalları kaydırır; boy değişmez, davul bit bit aynı kalır."""
+    import soundfile as sf
+
+    source = make_wav()
+    plain, moved, all_moved = tmp_path / "a", tmp_path / "b", tmp_path / "c"
+    assert cli.main(["separate", str(source), "-o", str(plain)]) == 0
+    assert cli.main(["separate", str(source), "-o", str(moved), "--pitch", "2"]) == 0
+    command = ["separate", str(source), "-o", str(all_moved), "--pitch", "-3.5", "--pitch-drums"]
+    assert cli.main(command) == 0
+    assert "Ton değiştiriliyor: vocals" in capsys.readouterr().err
+
+    def read(folder: Path, name: str) -> np.ndarray:
+        return sf.read(str(folder / f"kaynak - {name}.wav"), dtype="float32")[0]
+
+    for name in MAIN_STEMS:
+        before, after = read(plain, name), read(moved, name)
+        assert after.shape == before.shape
+        changed = not np.array_equal(before, after)
+        assert changed == (name != "drums" and bool(before.any())), name
+    assert not np.array_equal(read(plain, "drums"), read(all_moved, "drums"))
+    with pytest.raises(SystemExit):
+        cli.main(["separate", str(source), "-o", str(tmp_path / "d"), "--pitch", "13"])
+
+
+def test_absent_instrument(make_wav, tmp_path, capsys):
+    """Seçilen alt kanal şarkıda yoksa geri kalanlar yazılır; hiçbiri yoksa hata verilir."""
+    silent = make_wav(data=np.zeros((44100, 2), dtype=np.float32))
+    command = ["separate", str(silent), "--split-other"]
+    out = tmp_path / "a"
+    assert cli.main([*command, "-o", str(out), "--stems", "bass,organ"]) == 0
+    assert [p.name for p in out.iterdir()] == ["kaynak - bass.wav"]
+    assert "bu şarkıda bulunamadı: organ" in capsys.readouterr().err
+    out = tmp_path / "b"
+    assert cli.main([*command, "-o", str(out), "--stems", "organ"]) == 1
+    assert "hiçbiri bu şarkıda bulunamadı" in capsys.readouterr().err
 
 
 def test_mixdown_and_selection(make_wav, tmp_path):

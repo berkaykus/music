@@ -16,22 +16,25 @@ from ..models import MODELS
 from .base import MODEL_SAMPLE_RATE, FractionCallback, MessageCallback, run_chunked
 
 # Kanal → geçirilen bantlar (Hz) ve kazanç. Toplamları 1'in altındadır; kalan
-# kısım artık kanala (other / crash / backing_vocals) düşer.
+# kısım artık kanala (other / cymbals / backing_vocals / other_rest) düşer.
 _BANDS: dict[str, list[tuple[float, float, float]]] = {
     "bass": [(80, 180, 0.9)],
     "piano": [(180, 420, 0.8)],
-    "vocals": [(420, 2400, 0.9)],
+    "vocals": [(420, 1500, 0.9)],
     "guitar": [(2400, 5000, 0.7)],
-    "drums": [(0, 80, 0.95), (5000, 30000, 0.95)],
+    "drums": [(0, 80, 0.95), (5000, 11000, 0.95), (13000, 30000, 0.95)],
     "other": [],
     "kick": [(0, 80, 1.0)],
     "snare": [(5000, 6500, 0.9)],
     "toms": [(6500, 7500, 0.9)],
     "hihat": [(10000, 30000, 0.9)],
-    "ride": [(8500, 10000, 0.9)],
-    "crash": [],
-    "lead_vocals": [(420, 1300, 1.0)],
+    "cymbals": [],
+    "lead_vocals": [(420, 1500, 0.8)],
     "backing_vocals": [],
+    # "other" ana kanalların bıraktığı kalıntıdır; kalan bantlar other_rest kanalına düşer.
+    "wind": [(1500, 2100, 0.95)],
+    "strings": [(2400, 5000, 0.95)],
+    "organ": [(11000, 13000, 0.95)],
 }
 _CHUNK = 1 << 17
 

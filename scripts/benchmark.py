@@ -18,7 +18,8 @@ import numpy as np
 import soundfile as sf
 
 from stemlab.engine import get_engine
-from stemlab.types import DRUM_SUBSTEMS, MAIN_STEMS, VOCAL_SUBSTEMS, SeparationOptions
+from stemlab.pipeline import stem_names
+from stemlab.types import MAIN_STEMS, SeparationOptions
 
 
 def read(path: Path) -> np.ndarray:
@@ -39,11 +40,21 @@ def main() -> None:
     parser.add_argument("--device", default="auto")
     parser.add_argument("--split-drums", action="store_true")
     parser.add_argument("--split-vocals", action="store_true")
+    parser.add_argument("--split-other", action="store_true")
+    parser.add_argument("--auto", action="store_true")
     args = parser.parse_args()
 
-    names = list(MAIN_STEMS)
-    names += DRUM_SUBSTEMS if args.split_drums else ()
-    names += VOCAL_SUBSTEMS if args.split_vocals else ()
+    def options_for(preset: str) -> SeparationOptions:
+        return SeparationOptions(
+            preset,
+            args.split_drums,
+            args.split_vocals,
+            args.device,
+            split_other=args.split_other,
+            auto_split=args.auto,
+        )
+
+    names = stem_names(options_for(args.presets[0]))
     clips = [c for c in sorted(args.dataset.iterdir()) if c.is_dir()]
     if args.clips:
         clips = [c for c in clips if c.name in args.clips]
@@ -58,13 +69,15 @@ def main() -> None:
             rate = sf.info(next(clip.glob("*.wav"))).samplerate
             with tempfile.TemporaryDirectory() as tmp:
                 sf.write(f"{tmp}/mix.wav", mix.astype(np.float32), rate, subtype="FLOAT")
-                options = SeparationOptions(
-                    preset, args.split_drums, args.split_vocals, args.device
-                )
                 started = time.monotonic()
-                get_engine().separate(Path(tmp, "mix.wav"), Path(tmp, "out"), options)
+                get_engine().separate(Path(tmp, "mix.wav"), Path(tmp, "out"), options_for(preset))
                 speeds.append((time.monotonic() - started) / (len(mix) / rate))
-                row = {n: sdr(r, read(Path(tmp, "out", f"{n}.wav"))) for n, r in references.items()}
+                # Üretilmeyen alt kanal, enstrümanın bulunamadığı anlamına gelir: sessizlik sayılır.
+                files = {n: Path(tmp, "out", f"{n}.wav") for n in references}
+                row = {
+                    n: sdr(r, read(files[n]) if files[n].exists() else np.zeros_like(r))
+                    for n, r in references.items()
+                }
             for name, value in row.items():
                 scores[name].append(value)
             cells = " ".join(f"{row[n]:7.2f}" if n in row else "      –" for n in names)

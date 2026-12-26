@@ -22,7 +22,9 @@ MAIN_STEMS: tuple[str, ...] = ("vocals", "drums", "bass", "guitar", "piano", "ot
 # durumda sesi artık alt kanalda kalır.
 DRUM_SUBSTEMS: tuple[str, ...] = ("kick", "snare", "toms", "hihat", "ride", "crash")
 VOCAL_SUBSTEMS: tuple[str, ...] = ("lead_vocals", "backing_vocals")
-# "Diğer" kanalından çıkarılabilen enstrümanlar; "other_rest" geriye kalandır.
+# "Diğer" kanalından çıkarılabilen enstrümanlar; "other_rest" geriye kalandır. Şimdiki motor
+# davulda ride ve crash yerine "cymbals", "diğer"de "keys" dışındakileri üretir; öbür adlar
+# eski işler ve ileride eklenebilecek modeller için tanımlı kalır.
 OTHER_SUBSTEMS: tuple[str, ...] = ("wind", "strings", "organ", "keys", "other_rest")
 # Motorun üretebileceği bütün alt kanal adları ve üst kanalları. Arayüz ve sunucu bu
 # listedeki her ada hazır olmalıdır; motor sürümüne göre yalnızca bir bölümü üretilir.
@@ -73,10 +75,10 @@ class PresetInfo:
 @dataclass
 class SeparationOptions:
     preset: str = "balanced"  # PresetId
-    split_drums: bool = False  # davulu kick/snare/toms/hihat/ride/crash olarak da ayır
+    split_drums: bool = False  # davulu kick/snare/toms/hihat/ziller olarak da ayır
     split_vocals: bool = False  # vokali ana vokal / geri vokal olarak da ayır
     device: str = "auto"  # "auto" | "cpu" | "cuda" | "mps"
-    split_other: bool = False  # "diğer" kanalından üflemeli, yaylı, org, klavye çıkar
+    split_other: bool = False  # "diğer" kanalından üflemeli, yaylı ve org çıkar
     # True ise üç ``split_*`` seçeneği yok sayılır: ana ayırmadan sonra dolu çıkan her üst
     # kanal kendiliğinden bölünür, boş kanal için ek model geçişi yapılmaz.
     auto_split: bool = False

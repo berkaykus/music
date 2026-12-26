@@ -21,7 +21,8 @@ import numpy as np
 
 from .. import paths
 from ..gpu_pack import _pid_alive
-from ..models import MODELS
+from ..models import MODELS, ModelSpec
+from . import direct
 from .base import FractionCallback, MessageCallback, check_cancel, run_chunked
 
 log = logging.getLogger(__name__)
@@ -104,6 +105,7 @@ class AudioSeparatorBackend:
         self._lock = threading.Lock()
         self._separator: Any = None
         self._loaded: tuple[str, str] | None = None
+        self._direct: Any = None  # listede olmayan modelin ağı
 
     # -- aygıt ---------------------------------------------------------------
 
@@ -192,11 +194,39 @@ class AudioSeparatorBackend:
         self._loaded = (model, device)
         return separator.model_instance
 
+    def _load_direct(
+        self,
+        model: str,
+        device: str,
+        notify: MessageCallback | None,
+        cancel: threading.Event | None,
+    ) -> Any:
+        import requests
+
+        if self._loaded == (model, device) and self._direct is not None:
+            return self._direct
+        self._unload()
+        spec, directory = MODELS[model], paths.models_dir()
+        _remove_stale_downloads(directory)
+        try:
+            files = [direct.fetch(file, directory, notify, cancel) for file in spec.files]
+        except requests.RequestException as exc:
+            raise RuntimeError(_offline_message(model)) from exc
+        check_cancel(cancel)
+        if notify:
+            notify("Model yükleniyor…")
+        self._direct = direct.build(spec, files, device)
+        self._loaded = (model, device)
+        return self._direct
+
     def _unload(self) -> None:
         self._loaded = None
-        if self._separator is None or self._separator.model_instance is None:
+        listed = self._separator is not None and self._separator.model_instance is not None
+        if not listed and self._direct is None:
             return
-        self._separator.model_instance = None
+        self._direct = None
+        if listed:
+            self._separator.model_instance = None
         gc.collect()
         import torch
 
@@ -225,26 +255,49 @@ class AudioSeparatorBackend:
         import torch
 
         with self._lock:
-            instance = self._load(model, device, notify, cancel)
-            if type(instance).__name__ == "DemucsSeparator":
-                stems, infer, settings = self._demucs(instance, mix, device)
+            spec = MODELS[model]
+            if spec.files:
+                network = self._load_direct(model, device, notify, cancel)
+                stems, infer, settings = self._network(network, spec, device)
             else:
-                stems, infer, settings = self._mdxc(instance, device, MODELS[model].stft_hop)
-            # Modelin çıkışlarını stemlab adlarına çevir ("Vocals" → "vocals" → ör. "lead_vocals").
-            renames = MODELS[model].renames
-            names = [_STEM_ALIASES.get(s.lower(), s.lower()) for s in stems]
-            names = [renames.get(s, s) for s in names]
+                instance = self._load(model, device, notify, cancel)
+                if type(instance).__name__ == "DemucsSeparator":
+                    stems, infer, settings = self._demucs(instance, mix, device)
+                else:
+                    stems, infer, settings = self._mdxc(instance, device)
+            names = stems
+            if not spec.files:
+                # Modelin adlarını stemlab adlarına çevir ("Vocals" → ör. "lead_vocals").
+                names = [_STEM_ALIASES.get(s.lower(), s.lower()) for s in stems]
+                names = [spec.renames.get(s, s) for s in names]
             with torch.inference_mode():
                 estimates = run_chunked(
                     mix, names, infer, workdir,
                     overlap=overlap or 2, progress=progress, cancel=cancel,
                     on_invalid=on_invalid, **settings,
                 )  # fmt: skip
-        return {name: estimates[name] for name in MODELS[model].stems}
+        return {name: estimates[name] for name in spec.stems}
+
+    @staticmethod
+    def _network(
+        network: Any, spec: ModelSpec, device: str
+    ) -> tuple[list[str], Callable[[np.ndarray], np.ndarray], dict[str, Any]]:
+        """``direct.build`` ile kurulan ağ: (1, 2, n) → (1, [kanal,] 2, n)."""
+        import torch
+
+        def infer(part: np.ndarray) -> np.ndarray:
+            out = network(torch.from_numpy(part)[None].to(device))[0]
+            return (out[None] if out.ndim == 2 else out).float().cpu().numpy()
+
+        settings: dict[str, Any] = {"chunk": spec.chunk}
+        if spec.kind == "bs_roformer":
+            hop = spec.network["stft_hop_length"]
+            settings.update(min_chunk=hop * 300, pad_multiple=hop)
+        return list(spec.stems), infer, settings
 
     @staticmethod
     def _mdxc(
-        instance: Any, device: str, stft_hop: int | None = None
+        instance: Any, device: str
     ) -> tuple[list[str], Callable[[np.ndarray], np.ndarray], dict[str, Any]]:
         """Roformer ve MDX23C ağları: (1, 2, n) → (1, [kanal,] 2, n)."""
         import torch
@@ -259,8 +312,6 @@ class AudioSeparatorBackend:
         )
         chunk = hop * (int(config.inference.dim_t) - 1)
         if roformer:
-            if stft_hop:
-                network.stft_kwargs["hop_length"] = hop = stft_hop
             # Paket parçayı inference.dim_t'den türetir; bazı dosyalarda bu, modelin
             # eğitildiği uzunluktan (audio.chunk_size) kısadır ve bağlamı daraltır.
             native = int(config.audio.get("chunk_size") or chunk)

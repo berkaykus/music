@@ -17,13 +17,13 @@ import numpy as np
 
 from . import audio
 from .backends.base import MODEL_SAMPLE_RATE, Backend, check_cancel
+from .backends.sharing import share
 from .models import MODELS
-from .presets import DRUM_SPLIT, PRESETS, VOCAL_SPLIT, Pass
+from .presets import PRESETS, SPLITS, Pass, Split
 from .scratch import DiskSpaceError, release_frames, remove, scratch_array
 from .types import (
-    DRUM_SUBSTEMS,
     MAIN_STEMS,
-    VOCAL_SUBSTEMS,
+    SUBSTEM_PARENTS,
     AudioInfo,
     ProgressCallback,
     ProgressEvent,
@@ -55,6 +55,10 @@ class _Progress:
         self._done += self._cost
         self._stage, self._message, self._cost = stage, message, cost
         self.update(0.0)
+
+    def skip(self, cost: float) -> None:
+        """Yapılmayacak bir aşamanın payını toplamdan düşer; ilerleme yalnızca ileri gider."""
+        self._total = max(self._total - cost, 1e-9)
 
     def update(self, fraction: float, message: str | None = None) -> None:
         if self._callback is None:
@@ -249,18 +253,101 @@ def _estimate_main(job: _Job, passes: tuple[Pass, ...], mix: np.ndarray, seconds
     return results
 
 
+def _add_remainder(estimates: dict[str, np.ndarray], mix: np.ndarray, workdir: Path) -> None:
+    """Artık ana kanalı ("other") model örnek hızında hesaplayıp ``estimates`` içine koyar."""
+    remainder = scratch_array(workdir, mix.shape)
+    _transform(
+        remainder,
+        lambda s: mix[:, s] - sum(estimates[name][:, s] for name in MAIN_STEMS[:-1]),
+    )
+    estimates[MAIN_STEMS[-1]] = remainder
+
+
+def _sustained_db(estimate: np.ndarray, seconds: float = 2.0) -> float:
+    """Kanalın toplam ``seconds`` boyunca ulaştığı düzey (dBFS, 0,4 sn'lik bölümlerle).
+
+    En yüksek bölüm yerine bu kullanılır: uzun şarkıda modelin tek bir ana takılıp verdiği
+    kısa ses, enstrümanın var olduğu anlamına gelmez. Kısa dosyada bölümlerin dörtte biri aranır.
+    """
+    window = int(MODEL_SAMPLE_RATE * 0.4)
+    length = estimate.shape[1]
+    powers = [
+        float(np.square(estimate[:, s : s + window], dtype=np.float64).mean())
+        for s in range(0, max(length - window // 2, 1), window)
+    ]
+    rank = min(round(seconds / 0.4), -(-len(powers) // 4))
+    return audio.to_db(math.sqrt(sorted(powers, reverse=True)[rank - 1]))
+
+
+def _run_split(
+    job: _Job,
+    split: Split,
+    parent_stem: StemFile,
+    estimate: np.ndarray,
+    shape: tuple[int, int],
+    rate: int,
+    out_dir: Path,
+    reference_db: float,
+    drop_absent: bool,
+) -> list[StemFile]:
+    """Bir üst kanalı böler. Şarkıda bulunmayan alt kanal yazılmaz; sesi artık kanalda kalır.
+
+    ``drop_absent`` yanlışsa bu yalnızca eşiği tanımlı kanallara (``split.presence``) uygulanır.
+    Hiç alt kanal bulunmazsa boş liste döner: tek başına artık, üst kanalın kopyası olurdu.
+    """
+    names = split.names[:-1]
+    if parent_stem.silent:
+        # Boş kanalı modele vermek yalnızca gürültüyü dağıtır.
+        empty = scratch_array(job.workdir, estimate.shape)
+        parts = {name: empty for name in names}
+    else:
+        parts = job.run_pass(split.step, estimate, set(names))
+        limits = {name: SILENT_RELATIVE_DB for name in names} if drop_absent else {}
+        limits.update(split.presence)
+        names = tuple(
+            name
+            for name in names
+            if name not in limits or _sustained_db(parts[name]) >= reference_db + limits[name]
+        )
+        if not names:
+            return []
+        if drop_absent and split.remainder_presence is not None:
+            rest = scratch_array(job.workdir, estimate.shape)
+            _transform(rest, lambda s: estimate[:, s] - sum(parts[n][:, s] for n in names))
+            if _sustained_db(rest) < reference_db + split.remainder_presence:
+                return []  # üst kanalın tamamı alt kanallarda; bölmek yalnızca kopya üretirdi
+        if split.shared:
+            parts = share(estimate, {n: parts[n] for n in names}, job.workdir, job.cancel)
+
+    parent = scratch_array(job.workdir, shape)
+    offset = 0
+    for block in audio.read_blocks(parent_stem.path):
+        parent[offset : offset + len(block)] = block
+        offset += len(block)
+    return _write_group(
+        parts, (*names, split.names[-1]), parent, rate, out_dir, job.workdir, split.parent,
+        reference_db, job.cancel,
+    )  # fmt: skip
+
+
 def _pass_cost(step: Pass, seconds: float) -> float:
     # Sabit pay: model yükleme. Çok kısa dosyada da ilerleme anlamlı kalsın.
     return 2.0 + MODELS[step.model].cost * step.overlap / 2 * max(seconds, 3.0)
 
 
+def _wanted_splits(options: SeparationOptions) -> list[Split]:
+    """İstenen alt ayırmalar. Otomatik kipte hepsi adaydır; boş üst kanalınkiler sonra elenir."""
+    return [s for s in SPLITS if options.auto_split or getattr(options, s.option)]
+
+
 def stem_names(options: SeparationOptions) -> list[str]:
-    """Bu seçeneklerle üretilecek kanallar, yazılma sırasıyla."""
+    """Bu seçeneklerle üretilebilecek kanallar, yazılma sırasıyla.
+
+    Otomatik kipte ve "diğer" ayrımında şarkıda bulunmayan alt kanallar üretilmez.
+    """
     names = list(MAIN_STEMS)
-    if options.split_drums:
-        names += DRUM_SUBSTEMS
-    if options.split_vocals:
-        names += VOCAL_SUBSTEMS
+    for split in _wanted_splits(options):
+        names += split.names
     return names
 
 
@@ -281,12 +368,10 @@ def scratch_bytes(info: AudioInfo, options: SeparationOptions) -> int:
     for step in PRESETS[options.preset].passes:
         total += model(step) + (at_model if step.source == "instrumental" else 0)
     total += (2 + len(MAIN_STEMS)) * at_source  # float64 toplam ve kanal dosyaları
-    for wanted, step, names in (
-        (options.split_drums, DRUM_SPLIT, DRUM_SUBSTEMS),
-        (options.split_vocals, VOCAL_SPLIT, VOCAL_SUBSTEMS),
-    ):
-        if wanted:
-            total += model(step) + (3 + len(names)) * at_source
+    for split in _wanted_splits(options):
+        total += model(split.step) + (3 + len(split.names)) * at_source
+        if split.shared:
+            total += len(split.names) * at_model  # model girişi ve paylaştırılmış kanallar
     return int(total)
 
 
@@ -365,19 +450,12 @@ def _separate(
     out_dir.mkdir()
     preset = PRESETS[options.preset]
 
-    splits: list[tuple[str, str, str, Pass, tuple[str, ...]]] = []
-    if options.split_drums:
-        splits.append(("drums", "split_drums", "Davul parçaları ayrılıyor…", DRUM_SPLIT,
-                       DRUM_SUBSTEMS))  # fmt: skip
-    if options.split_vocals:
-        splits.append(("vocals", "split_vocals", "Ana ve geri vokal ayrılıyor…", VOCAL_SPLIT,
-                       VOCAL_SUBSTEMS))  # fmt: skip
-
+    splits = _wanted_splits(options)
     io_cost = 0.5 + 0.02 * info.duration
     total_cost = (
         2 * io_cost
         + sum(_pass_cost(p, info.duration) for p in preset.passes)
-        + sum(_pass_cost(s[3], info.duration) for s in splits)
+        + sum(_pass_cost(s.step, info.duration) for s in splits)
     )
     tracker = _Progress(progress, total_cost)
     warnings: list[str] = []
@@ -423,32 +501,36 @@ def _separate(
     written += main
     by_name = {stem.name: stem for stem in main}
 
-    for parent_name, stage, message, step, names in splits:
+    if any(split.parent == MAIN_STEMS[-1] for split in splits):
+        _add_remainder(estimates, mix, workdir)
+    # Boş üst kanal için model çalıştırılmaz; payı hemen düşülür ki kalan süre doğru görünsün.
+    skipped = [
+        s for s in splits if by_name[s.parent].silent and (options.auto_split or s.shared)
+    ]  # fmt: skip
+    for split in skipped:
+        tracker.skip(_pass_cost(split.step, seconds))
+    done: list[Split] = []
+    for split in splits:
+        if split in skipped:
+            continue
         check_cancel(cancel)
-        tracker.begin(stage, message, _pass_cost(step, seconds))
-        parent = scratch_array(workdir, source.shape)
-        offset = 0
-        for block in audio.read_blocks(by_name[parent_name].path):
-            parent[offset : offset + len(block)] = block
-            offset += len(block)
-        if by_name[parent_name].silent:
-            # Boş kanalı modele vermek yalnızca gürültüyü dağıtır.
-            empty = scratch_array(workdir, mix.shape)
-            parts = {name: empty for name in names[:-1]}
-        else:
-            parts = job.run_pass(step, estimates[parent_name], set(names[:-1]))
-        written += _write_group(
-            parts, names, parent, rate, out_dir, workdir, parent_name, reference_db, cancel
-        )
+        tracker.begin(split.stage, split.message, _pass_cost(split.step, seconds))
+        stems = _run_split(
+            job, split, by_name[split.parent], estimates[split.parent], source.shape, rate,
+            out_dir, reference_db, options.auto_split,
+        )  # fmt: skip
+        written += stems
+        if not by_name[split.parent].silent:
+            done.append(split)
 
     check_cancel(cancel)
     error_db = _reconstruction_error_db(main, source)
     used = [] if silent_source else [MODELS[p.model].filename for p in preset.passes]
-    used += [MODELS[s[3].model].filename for s in splits if not by_name[s[0]].silent]
+    used += [MODELS[s.step.model].filename for s in done]
     warnings += [
         f"{name}: model bu kanalın bir bölümünde geçersiz değer üretti; o bölüm sıfırlandı ve "
         "sesi artık kanalda kaldı."
-        for name in (*MAIN_STEMS, *DRUM_SUBSTEMS, *VOCAL_SUBSTEMS)
+        for name in (*MAIN_STEMS, *SUBSTEM_PARENTS)
         if name in job.invalid
     ]
     return SeparationResult(

@@ -30,11 +30,13 @@ def read_sum(out, names):
 def test_preset_end_to_end(real_engine, make_wav, tmp_path, preset):
     path = make_wav(3.0, 48000, 1)
     out = tmp_path / "out"
-    result = real_engine.separate(path, out, SeparationOptions(preset, True, True))
+    options = SeparationOptions(preset, split_drums=True, split_vocals=True, split_other=True)
+    result = real_engine.separate(path, out, options)
     source = sf.read(path, dtype="float64", always_2d=True)[0]
     assert np.abs(read_sum(out, MAIN_STEMS) - source).max() < 1e-5
     assert result.reconstruction_error_db < -100
-    assert len(result.stems) == 14
+    names = [s.name for s in result.stems if s.parent != "other"]
+    assert len(names) == 13
 
 
 def test_gain_is_preserved(real_engine, make_wav, tmp_path):

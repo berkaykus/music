@@ -16,7 +16,6 @@ from stemlab import paths, pipeline, scratch
 from stemlab.audio import AudioDecodeError
 from stemlab.engine import get_engine
 from stemlab.types import (
-    DRUM_SUBSTEMS,
     MAIN_STEMS,
     VOCAL_SUBSTEMS,
     ExportOptions,
@@ -26,6 +25,7 @@ from stemlab.types import (
 
 pytestmark = needs_ffmpeg
 
+DRUMS = ("kick", "snare", "toms", "hihat", "cymbals")
 FULL = SeparationOptions(preset="balanced", split_drums=True, split_vocals=True)
 
 
@@ -59,7 +59,7 @@ def test_format_length_and_sum(engine, make_wav, tmp_path, seconds, rate, channe
     result = engine.separate(path, out, FULL)
 
     names = [stem.name for stem in result.stems]
-    assert names == [*MAIN_STEMS, *DRUM_SUBSTEMS, *VOCAL_SUBSTEMS]
+    assert names == [*MAIN_STEMS, *DRUMS, *VOCAL_SUBSTEMS]
     for stem in result.stems:
         assert stem.path == out / f"{stem.name}.wav"
         info = sf.info(stem.path)
@@ -68,7 +68,7 @@ def test_format_length_and_sum(engine, make_wav, tmp_path, seconds, rate, channe
     assert error_db(total(out, MAIN_STEMS), source) < -120
     drums = sf.read(out / "drums.wav", dtype="float64", always_2d=True)[0]
     vocals = sf.read(out / "vocals.wav", dtype="float64", always_2d=True)[0]
-    assert error_db(total(out, DRUM_SUBSTEMS), drums) < -120
+    assert error_db(total(out, DRUMS), drums) < -120
     assert error_db(total(out, VOCAL_SUBSTEMS), vocals) < -120
     assert result.reconstruction_error_db < -120
     assert result.source.duration == pytest.approx(len(source) / rate)
@@ -109,7 +109,7 @@ def test_no_normalisation_or_clipping(engine, make_wav, tmp_path, level):
 def test_silence(engine, make_wav, tmp_path):
     path = make_wav(data=np.zeros((44100, 2), dtype=np.float32))
     result = engine.separate(path, tmp_path / "out", FULL)
-    assert len(result.stems) == 14
+    assert len(result.stems) == 13
     assert all(s.silent and s.peak == 0 and s.rms_db == -120.0 for s in result.stems)
     assert result.reconstruction_error_db < -100
     assert result.warnings

@@ -403,6 +403,7 @@ def test_low_disk_space_fails_early(engine, make_wav, tmp_path, monkeypatch):
     [
         (SeparationOptions("fast"), 48000),
         (SeparationOptions("studio", split_drums=True, split_vocals=True), 44100),
+        (SeparationOptions("studio", auto_split=True), 44100),
     ],
 )
 def test_scratch_estimate_covers_real_use(engine, make_wav, tmp_path, monkeypatch, options, rate):
