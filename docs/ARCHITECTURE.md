@@ -136,6 +136,49 @@ hihat=Hi-hat, ride=Ride, crash=Crash, lead_vocals=Ana vokal, backing_vocals=Geri
 }
 ```
 
+### Sistem ve masaüstü uç noktaları
+
+`create_app(engine=None, data_dir=None, desktop=None)`: `desktop` bir
+`DesktopBridge` (bkz. `types.py`) ise sunucu masaüstü kipindedir.
+
+**Güvenlik:** sunucu yalnızca kendi adresine gelen istekleri kabul eder. `Host`
+başlığı `127.0.0.1:<kapı>` / `localhost:<kapı>` / `[::1]:<kapı>` değilse ya da
+`Origin` başlığı varsa ve aynı kaynak değilse istek `403` ile reddedilir (başka bir
+web sayfasının yerel sunucuya istek göndermesini ve DNS yeniden bağlama saldırısını
+önler). `--host` ile bilinçli olarak ağa açıldığında bu denetim, sunucunun
+dinlediği adresleri de kabul eder.
+
+| Yöntem | Yol | Açıklama |
+|---|---|---|
+| GET | `/api/system` | Aşağıdaki System nesnesi |
+| POST | `/api/system/gpu-pack/install` | NVIDIA hızlandırma paketini arka planda kurar → `202` + System. Kurulum sürerken yeniden çağrılırsa `409`. Ayırma işi çalışırken de kurulabilir. |
+| POST | `/api/system/gpu-pack/cancel` | Süren kurulumu iptal eder → System |
+| POST | `/api/system/gpu-pack/remove` | Paketi kaldırır → System |
+| POST | `/api/system/open-folder` | Gövde `{"which": "data"|"models"|"logs"}` ya da `{"path": "<daha önce seçilmiş/yazılmış klasör>"}`; klasörü dosya gezgininde açar → `204`. Yalnızca masaüstü kipinde, değilse `404`. |
+| POST | `/api/system/pick-folder` | Yerel klasör seçme penceresini açar → `{"path": "C:\\…"}` ya da vazgeçilirse `{"path": null}`. Yalnızca masaüstü kipinde. |
+| POST | `/api/jobs/{id}/export-to-folder` | `/export` ile aynı gövde + `"folder"` → dosyaları doğrudan o klasöre yazar (ZIP yok) → `{"folder", "files": ["ad.wav", …], "warnings": ["…"]}`. `folder` yalnızca bu oturumda `pick-folder` ile seçilmiş bir klasör olabilir, değilse `403`. Var olan dosyaların üzerine yazmaz; ad çakışırsa `" (2)"` ekler. Yalnızca masaüstü kipinde. |
+
+`POST /api/jobs/{id}/export` ve `…/download` yanıtları, dışa aktarma uyarısı varsa
+(ör. 16/24 bit'te kırpma) `X-Stemlab-Warnings` başlığını taşır: URL kodlanmış,
+JSON dizisi biçiminde Türkçe iletiler.
+
+```jsonc
+// System
+{
+  "version": "0.1.0",
+  "desktop": true,                      // masaüstü penceresinde mi çalışıyor
+  "device": "cpu", "device_name": "…", "backend": "audio-separator",
+  "paths": {"data": "C:\\…\\data", "models": "…", "logs": "…"},
+  "disk": {"jobs_bytes": 0, "models_bytes": 0, "free_bytes": 0},
+  "gpu_pack": {
+    "supported": true, "nvidia_detected": true, "gpu_name": "NVIDIA GeForce RTX 4070",
+    "installed": false, "active": false, "needs_restart": false, "version": null,
+    "download_mb": 2600,
+    "task": {"state": "idle|running|done|error|cancelled", "progress": 0.0, "message": ""}
+  }
+}
+```
+
 Sunucu ayrıca `web/dist` klasörünü `/` altında sunar (SPA; bilinmeyen yollar
 `index.html` döner). Geliştirmede Vite `/api` isteklerini `http://127.0.0.1:8000`
 adresine yönlendirir.

@@ -12,15 +12,22 @@ import threading
 import time
 
 import pytest
-from fastapi.testclient import TestClient
-from server_helpers import done_job, held_open, make_wav, upload, wait_for, wait_status
+from server_helpers import (
+    done_job,
+    held_open,
+    local_client,
+    make_wav,
+    upload,
+    wait_for,
+    wait_status,
+)
 
 from stemlab.server.app import create_app
 from stemlab.server.storage import Storage
 
 
 def test_delete_while_a_preview_is_open(engine, data_dir):
-    with TestClient(create_app(engine, data_dir)) as client:
+    with local_client(create_app(engine, data_dir)) as client:
         job = done_job(client)
         folder = data_dir / "jobs" / job["id"]
         with held_open(folder / "preview" / "bass.mp3"):
@@ -32,16 +39,16 @@ def test_delete_while_a_preview_is_open(engine, data_dir):
 
 
 def test_interrupted_deletion_is_finished_at_next_start(engine, data_dir):
-    with TestClient(create_app(engine, data_dir)) as client:
+    with local_client(create_app(engine, data_dir)) as client:
         job = done_job(client)
     folder = data_dir / "jobs" / job["id"]
     with held_open(folder / "job.json"):
-        with TestClient(create_app(engine, data_dir)) as client:
+        with local_client(create_app(engine, data_dir)) as client:
             client.delete(f"/api/jobs/{job['id']}")
         assert folder.exists()
-        with TestClient(create_app(engine, data_dir)) as client:  # hâlâ kilitliyken açılış
+        with local_client(create_app(engine, data_dir)) as client:  # hâlâ kilitliyken açılış
             assert client.get("/api/jobs").json() == []
-    with TestClient(create_app(engine, data_dir)) as client:
+    with local_client(create_app(engine, data_dir)) as client:
         assert client.get("/api/jobs").json() == []
         assert not folder.exists()
 
@@ -137,13 +144,13 @@ def test_startup_with_locked_leftovers(engine, data_dir):
     leftover.mkdir(parents=True)
     (leftover / "a.wav").write_bytes(b"x")
     (leftover / "b.wav").write_bytes(b"x")
-    with TestClient(create_app(engine, data_dir)) as client:
+    with local_client(create_app(engine, data_dir)) as client:
         assert not leftover.exists()
     leftover.mkdir()
     (leftover / "a.wav").write_bytes(b"x")
     (leftover / "b.wav").write_bytes(b"x")
     with held_open(leftover / "a.wav"):
-        client = TestClient(create_app(engine, data_dir))
+        client = local_client(create_app(engine, data_dir))
         client.__enter__()
         assert [p.name for p in leftover.iterdir()] == ["a.wav"]
     try:
@@ -166,7 +173,7 @@ def test_lock_is_released_on_shutdown(tmp_path):
 
 def test_whole_job_in_folder_with_spaces_and_turkish_letters(engine, tmp_path):
     data_dir = tmp_path / "Müzik Çalışmaları (ığüşöç)" / "stemlab veri"
-    with TestClient(create_app(engine, data_dir)) as client:
+    with local_client(create_app(engine, data_dir)) as client:
         job = done_job(client, filename="Güneşli Gün (şarkı).mp3", content=make_wav(1.0))
         assert job["result"]["warnings"] == []
         base = f"/api/jobs/{job['id']}"

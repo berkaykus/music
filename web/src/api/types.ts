@@ -86,3 +86,34 @@ export interface ExportRequest {
   layout: ExportLayout;
   gains_db?: Record<string, number>;
 }
+
+/** `GET /api/system` */
+export interface System {
+  version: string;
+  /** Running inside the desktop window: files are written to a folder instead of downloaded. */
+  desktop: boolean;
+  device: string;
+  device_name: string;
+  backend: string;
+  paths: { data: string; models: string; logs: string };
+  disk: { jobs_bytes: number; models_bytes: number; free_bytes: number };
+  gpu_pack: {
+    supported: boolean;
+    nvidia_detected: boolean;
+    gpu_name: string | null;
+    installed: boolean;
+    active: boolean;
+    needs_restart: boolean;
+    version: string | null;
+    download_mb: number;
+    task: { state: "idle" | "running" | "done" | "error" | "cancelled"; progress: number; message: string };
+  };
+}
+
+export type FolderName = keyof System["paths"];
+
+export interface FolderExport {
+  folder: string;
+  files: string[];
+  warnings: string[];
+}

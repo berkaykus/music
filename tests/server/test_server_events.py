@@ -117,7 +117,8 @@ def test_client_disconnects_leave_no_temporary_files(live_url, http, data_dir):
     host, port = live_url.removeprefix("http://").split(":")
     with socket.create_connection((host, int(port))) as sock:
         sock.sendall(
-            b"POST /api/jobs HTTP/1.1\r\nHost: x\r\nContent-Length: 9999999\r\n"
+            f"POST /api/jobs HTTP/1.1\r\nHost: {host}:{port}\r\n".encode()
+            + b"Content-Length: 9999999\r\n"
             b"Content-Type: multipart/form-data; boundary=x\r\n\r\n"
             b'--x\r\nContent-Disposition: form-data; name="file"; filename="a.wav"\r\n\r\nabc'
         )

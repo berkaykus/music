@@ -94,3 +94,81 @@ jobs:
         run: .\windows\install.ps1 -Device gpu -NoShortcut -Dev
       - name: Ekran kartı yokken işlemciye düşme (test motoru dışı yol)
         run: .\.venv\Scripts\python.exe scripts\ci_run.py "CUDA paketi, GPU yok (Windows)" -- .\.venv\Scripts\python.exe scripts\smoke_server.py --preset fast --seconds 10
+
+  installer:
+    name: Windows kurulum programı
+    runs-on: windows-latest
+    timeout-minutes: 150
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: powershell
+    env:
+      STEMLAB_HOME: ${{ github.workspace }}\.stemlab-home
+      GITHUB_TOKEN: ${{ github.token }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+      - name: Kurulum programını derle
+        run: python scripts\ci_run.py "kurulum programı derleme" -- powershell -NoProfile -ExecutionPolicy Bypass -File installer\build.ps1
+      - name: Kurulum programını yükle (iş çıktısı)
+        uses: actions/upload-artifact@v4
+        with:
+          name: stemlab-setup
+          path: build/installer/*
+          if-no-files-found: error
+          compression-level: 0
+      - name: Kur, gerçek modelle dene, kaldır
+        run: |
+          try { Set-DisplayResolution -Width 1920 -Height 1080 -Force } catch { Write-Host "Ekran çözünürlüğü değiştirilemedi: $_" }
+          $setup = (Get-ChildItem build\installer\*-setup.exe | Select-Object -First 1).FullName
+          python scripts\ci_run.py "kurulum sınaması" -- powershell -NoProfile -ExecutionPolicy Bypass -File installer\test-install.ps1 -Setup $setup -OutDir ci-out -GpuPack
+      - name: Taslak sürüme yükle
+        if: ${{ success() }}
+        run: |
+          $version = (Get-Content build\app\surum.txt | Select-Object -First 1).Trim()
+          $tag = "v$version"
+          cmd /c "gh release view $tag >nul 2>&1"
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --draft --title "stemlab $version" --notes-file installer\SURUM_NOTLARI.md --target $env:GITHUB_SHA
+          }
+          $files = Get-ChildItem build\installer\* | ForEach-Object { $_.FullName }
+          gh release upload $tag $files --clobber
+          Write-Host "::notice title=taslak sürüm::$tag taslak sürümüne yüklendi: $((Get-ChildItem build\installer\*-setup.exe).Name), $([math]::Round((Get-ChildItem build\installer\*-setup.exe).Length / 1MB)) MB"
+      - name: Deneme çıktıları (ekran görüntüsü, günlükler)
+        if: ${{ always() }}
+        run: |
+          $files = @()
+          foreach ($path in @('ci-out\selftest\mixer.png', 'ci-out\app.log', 'ci-out\install.log')) {
+            if (Test-Path $path) { $files += (Resolve-Path $path).Path }
+          }
+          if ($files.Count -eq 0) { Write-Host "Yüklenecek çıktı yok."; exit 0 }
+          cmd /c "gh release view ci-debug >nul 2>&1"
+          if ($LASTEXITCODE -ne 0) {
+            gh release create ci-debug --draft --title "CI deneme çıktıları" --notes "Otomatik denemelerin ekran görüntüleri ve günlükleri. Silinebilir." --target $env:GITHUB_SHA
+          }
+          gh release upload ci-debug $files --clobber
+
+  installer-clean:
+    name: Temiz Windows üzerinde kurulum (kapsayıcı)
+    needs: installer
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: stemlab-setup
+          path: setup
+      - name: Visual C++ ve WebView2 kurulu olmayan temiz Windows'ta kur ve dene
+        run: |
+          $build = [Environment]::OSVersion.Version.Build
+          $image = if ($build -ge 26100) { 'mcr.microsoft.com/windows/servercore:ltsc2025' } else { 'mcr.microsoft.com/windows/servercore:ltsc2022' }
+          $setup = (Get-ChildItem setup\*-setup.exe | Select-Object -First 1).Name
+          Write-Host "Windows derlemesi $build, kapsayıcı $image, kurulum $setup"
+          python scripts\ci_run.py "temiz Windows (kapsayıcı)" -- docker run --rm -v "${PWD}:C:\work" -w C:\work $image powershell -NoProfile -ExecutionPolicy Bypass -File C:\work\installer\test-install.ps1 -Setup "C:\work\setup\$setup" -OutDir C:\work\ci-out-clean -NoGui

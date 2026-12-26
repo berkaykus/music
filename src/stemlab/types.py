@@ -160,3 +160,19 @@ class Engine(Protocol):
     def peaks(self, path: Path, points: int) -> list[float]:
         """Dalga biçimi çizimi için ``points`` adet 0..1 arası tepe değeri."""
         ...
+
+
+class DesktopBridge(Protocol):
+    """Masaüstü penceresinin sunucuya verdiği arayüz (yalnızca masaüstü uygulamasında).
+
+    Sunucu, klasöre dışa aktarma ve klasör açma uç noktalarını yalnızca bir köprü
+    verildiğinde etkinleştirir.
+    """
+
+    def pick_folder(self, initial: Path | None = None) -> Path | None:
+        """Yerel klasör seçme penceresini açar; kullanıcı vazgeçerse None döndürür."""
+        ...
+
+    def open_folder(self, path: Path) -> None:
+        """Klasörü dosya gezgininde açar."""
+        ...

@@ -5,7 +5,7 @@ export const SAMPLE_RATES = [44100, 48000, 88200, 96000];
 export const BITRATES = [128, 192, 256, 320];
 export const LAYOUTS: ExportLayout[] = ["separate", "multichannel", "mixdown"];
 /** The FLAC format itself stops at eight channels. */
-const FLAC_MAX_CHANNELS = 8;
+const FLAC_MAX_CHANNELS = 8; // every stem is written as a pair, also from a mono source
 
 export const isLossy = (format: ExportFormat) => format === "mp3" || format === "m4a" || format === "ogg";
 
@@ -14,10 +14,10 @@ export const bitDepthsFor = (format: ExportFormat): BitDepth[] =>
 
 export const sampleRateAllowed = (format: ExportFormat, rate: number) => format !== "mp3" || rate <= 48000;
 
-export function formatAllowed(format: ExportFormat, layout: ExportLayout, stemCount: number, channels: number): boolean {
+export function formatAllowed(format: ExportFormat, layout: ExportLayout, stemCount: number): boolean {
   if (layout !== "multichannel") return true;
   if (format === "wav") return true;
-  return format === "flac" && stemCount * channels <= FLAC_MAX_CHANNELS;
+  return format === "flac" && stemCount * 2 <= FLAC_MAX_CHANNELS;
 }
 
 export interface ExportChoice {
@@ -29,8 +29,8 @@ export interface ExportChoice {
 }
 
 /** Moves a choice to the nearest valid one after the layout, format or stem count changed. */
-export function normalize(choice: ExportChoice, stemCount: number, channels: number): ExportChoice {
-  const format = formatAllowed(choice.format, choice.layout, stemCount, channels) ? choice.format : "wav";
+export function normalize(choice: ExportChoice, stemCount: number): ExportChoice {
+  const format = formatAllowed(choice.format, choice.layout, stemCount) ? choice.format : "wav";
   const depths = bitDepthsFor(format);
   return {
     ...choice,

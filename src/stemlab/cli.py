@@ -152,7 +152,7 @@ def _serve(args: argparse.Namespace) -> int:
 
     # Açık /events akışları Ctrl+C'yi bekletmesin.
     uvicorn.run(
-        create_app(data_dir=args.data_dir),
+        create_app(data_dir=args.data_dir, bind_host=args.host),
         host=args.host, port=args.port, timeout_graceful_shutdown=3,
     )  # fmt: skip
     return 0

@@ -10,7 +10,8 @@ import subprocess
 import sys
 import time
 
-TAIL_CHARS = 6000
+MAX_PARTS = 4
+TAIL_CHARS = 3800  # GitHub açıklama iletisini 4096 karakterde keser
 
 
 def _escape(text: str) -> str:
@@ -26,8 +27,12 @@ def main() -> int:
     command = sys.argv[split + 1 :]
     started = time.monotonic()
     process = subprocess.Popen(
-        command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-        encoding="utf-8", errors="replace",
+        command,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
     )
     lines: list[str] = []
     assert process.stdout is not None
@@ -37,11 +42,17 @@ def main() -> int:
         lines.append(line)
     code = process.wait()
     elapsed = time.monotonic() - started
-    tail = "".join(lines)[-TAIL_CHARS:]
+    # Sunucunun istek günlüğü açıklamada yer kaplamasın.
+    kept = [line for line in lines if not line.startswith("INFO:")]
+    text = "".join(kept)[-TAIL_CHARS * MAX_PARTS :]
+    parts = [text[i : i + TAIL_CHARS] for i in range(0, len(text), TAIL_CHARS)] or [""]
     kind = "notice" if code == 0 else "error"
-    label = f"{title} - {'ok' if code == 0 else f'exit {code}'} - {elapsed:.0f}s"
-    label = _escape(label).replace(":", "%3A").replace(",", "%2C")
-    print(f"::{kind} title={label}::{_escape(tail)}")
+    for number, part in enumerate(parts, start=1):
+        label = f"{title} - {'ok' if code == 0 else f'exit {code}'} - {elapsed:.0f}s"
+        if len(parts) > 1:
+            label += f" ({number}/{len(parts)})"
+        label = _escape(label).replace(":", "%3A").replace(",", "%2C")
+        print(f"::{kind} title={label}::{_escape(part)}")
     return code
 
 

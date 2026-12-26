@@ -38,6 +38,10 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src/stemlab"]
 
+# Derlenmiş web arayüzü pakete eklenir; kurulu programda depo klasörü yoktur.
+[tool.hatch.build.targets.wheel.force-include]
+"web/dist" = "stemlab/webui"
+
 [tool.uv]
 conflicts = [[{ extra = "cpu" }, { extra = "gpu" }]]
 

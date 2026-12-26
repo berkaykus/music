@@ -26,7 +26,7 @@ export const db = (level: number) =>
 
 export function bytes(n: number): string {
   if (n < 1e6) return `${Math.max(1, Math.round(n / 1e3))} KB`;
-  return n < 1e9 ? `${upToOne.format(n / 1e6)} MB` : `${number(2).format(n / 1e9)} GB`;
+  return n < 1e9 ? `${upToOne.format(n / 1e6)} MB` : `${upToOne.format(n / 1e9)} GB`;
 }
 
 export const when = (iso: string) =>

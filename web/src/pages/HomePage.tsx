@@ -6,16 +6,42 @@ import { Icon } from "../components/ui";
 import { bytes, clock, decimal, errorText, percent, when } from "../lib/format";
 import { isActive, useJobs, useLeaveWarning } from "../lib/hooks";
 import { Link, jobUrl, navigate } from "../lib/router";
+import { gpuState, lowSpace, useSystem } from "../lib/system";
 import { t } from "../strings";
 
 const DEFAULT_PRESET = "balanced";
 
-export function HomePage({ device }: { device: string | undefined }) {
+export function HomePage({ device, onSettings }: { device: string | undefined; onSettings: () => void }) {
   return (
     <main className="page home">
+      <Notice onSettings={onSettings} />
       <UploadForm device={device} />
       <History />
     </main>
+  );
+}
+
+/** At most one line: what stands in the way of a job first, then what would speed it up. */
+function Notice({ onSettings }: { onSettings: () => void }) {
+  const system = useSystem();
+  if (!system) return null;
+  const state = gpuState(system);
+  const text = lowSpace(system)
+    ? t.storage.notice(bytes(system.disk.free_bytes))
+    : !system.gpu_pack.nvidia_detected
+      ? null
+      : state === "available" || state === "error"
+        ? t.gpu.noticeAvailable
+        : state === "installing"
+          ? t.gpu.noticeInstalling(percent(system.gpu_pack.task.progress))
+          : state === "restart"
+            ? t.gpu.noticeRestart
+            : null;
+  if (!text) return null;
+  return (
+    <p className="notice-line">
+      {text} <button type="button" className="link" onClick={onSettings}>{t.settings.open}</button>
+    </p>
   );
 }
 

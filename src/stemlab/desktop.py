@@ -12,6 +12,7 @@ import argparse
 import json
 import os
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -23,6 +24,9 @@ from stemlab import __version__, paths
 
 WINDOW_TITLE = "stemlab"
 STATE_FILE = "app.json"
+APP_ID = "stemlab.app"  # görev çubuğu kimliği; kurulum programındaki kısayolla aynı olmalı
+MUTEX_NAME = "stemlab-app-running"  # kurulum programı açık uygulamayı bununla algılar
+MAX_LOG_BYTES = 5_000_000
 # Sabit kapı: arayüzün tarayıcı deposu (mikser ayarları) adrese bağlıdır; kapı her
 # açılışta değişirse ayarlar kaybolur. Doluysa boş bir kapıya düşülür.
 DEFAULT_PORT = 47815
@@ -38,7 +42,13 @@ def _redirect_output_if_windowed() -> None:
         return
     log_dir = paths.user_root() / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
-    stream = open(log_dir / "app.log", "a", encoding="utf-8", buffering=1)  # noqa: SIM115
+    log_file = log_dir / "app.log"
+    try:
+        if log_file.stat().st_size > MAX_LOG_BYTES:  # eski günlüğü bir kez sakla
+            os.replace(log_file, log_dir / "app.old.log")
+    except OSError:
+        pass
+    stream = open(log_file, "a", encoding="utf-8", buffering=1)  # noqa: SIM115
     sys.stdout = stream
     sys.stderr = stream
 
@@ -117,17 +127,116 @@ def _clear_state() -> None:
         pass
 
 
+def _message_box(text: str, *, error: bool = False) -> None:
+    """Windows'ta ileti kutusu gösterir; diğer sistemlerde çıktıya yazar."""
+    print(text)
+    if sys.platform == "win32":
+        import ctypes
+
+        ctypes.windll.user32.MessageBoxW(0, text, WINDOW_TITLE, 0x10 if error else 0x40)  # type: ignore[attr-defined]
+
+
+def _windows_identity() -> object | None:
+    """Görev çubuğu kimliğini ayarlar ve tek kopya çalışma için adlandırılmış kilidi tutar."""
+    if sys.platform != "win32":
+        return None
+    import ctypes
+
+    try:
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)  # type: ignore[attr-defined]
+    except OSError:
+        pass
+    # Dönen tanıtıcı süreç boyunca açık kalmalı.
+    return ctypes.windll.kernel32.CreateMutexW(None, False, MUTEX_NAME)  # type: ignore[attr-defined]
+
+
+def _focus_existing_window() -> bool:
+    """Açık stemlab penceresini öne getirir."""
+    if sys.platform != "win32":
+        return False
+    import ctypes
+
+    user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+    handle = user32.FindWindowW(None, WINDOW_TITLE)
+    if not handle:
+        return False
+    user32.ShowWindow(handle, 9)  # SW_RESTORE
+    user32.SetForegroundWindow(handle)
+    return True
+
+
+def _webview2_available() -> bool:
+    """Edge WebView2 çalışma zamanı kurulu mu (Windows 11'de hazır gelir)."""
+    if sys.platform != "win32":
+        return True
+    import winreg
+
+    client = r"Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+    candidates = [
+        (winreg.HKEY_LOCAL_MACHINE, "SOFTWARE\\WOW6432Node\\" + client),
+        (winreg.HKEY_LOCAL_MACHINE, "SOFTWARE\\" + client),
+        (winreg.HKEY_CURRENT_USER, "Software\\" + client),
+    ]
+    for root, key in candidates:
+        try:
+            with winreg.OpenKey(root, key) as handle:
+                version, _ = winreg.QueryValueEx(handle, "pv")
+                if version and version != "0.0.0.0":
+                    return True
+        except OSError:
+            continue
+    return False
+
+
+def icon_path() -> Path:
+    return Path(__file__).resolve().parent / "assets" / "stemlab.ico"
+
+
+class Bridge:
+    """Sunucunun yerel pencereden istediği işler (``types.DesktopBridge``)."""
+
+    def __init__(self, fixed_folder: Path | None = None) -> None:
+        self.window = None  # pencere açılınca atanır
+        self._fixed_folder = fixed_folder  # öz sınamada pencere açmadan döndürülen klasör
+        self._dialog_lock = threading.Lock()
+
+    def pick_folder(self, initial: Path | None = None) -> Path | None:
+        if self._fixed_folder is not None:
+            return self._fixed_folder
+        if self.window is None:
+            return None
+        import webview
+
+        kind = getattr(getattr(webview, "FileDialog", None), "FOLDER", None)
+        if kind is None:
+            kind = webview.FOLDER_DIALOG
+        directory = str(initial) if initial and initial.is_dir() else ""
+        with self._dialog_lock:  # aynı anda tek pencere
+            chosen = self.window.create_file_dialog(kind, directory=directory)
+        if not chosen:
+            return None
+        first = chosen[0] if isinstance(chosen, (list, tuple)) else chosen
+        return Path(str(first))
+
+    def open_folder(self, path: Path) -> None:
+        if sys.platform == "win32":
+            os.startfile(str(path))
+        else:
+            opener = "open" if sys.platform == "darwin" else "xdg-open"
+            subprocess.Popen([opener, str(path)], stdin=subprocess.DEVNULL)
+
+
 class _Server:
     """uvicorn sunucusunu ayrı bir iş parçacığında çalıştırır."""
 
-    def __init__(self, port: int) -> None:
+    def __init__(self, port: int, bridge: Bridge | None) -> None:
         import uvicorn
 
         from stemlab.server.app import create_app
 
         self.url = f"http://127.0.0.1:{port}"
         config = uvicorn.Config(
-            create_app(),
+            create_app(desktop=bridge),
             host="127.0.0.1",
             port=port,
             log_level="info",
@@ -136,7 +245,7 @@ class _Server:
         self._server = uvicorn.Server(config)
         self._thread = threading.Thread(target=self._server.run, name="stemlab-server", daemon=True)
 
-    def start(self, timeout: float = 60.0) -> None:
+    def start(self, timeout: float = 90.0) -> None:
         self._thread.start()
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
@@ -149,11 +258,27 @@ class _Server:
 
     def stop(self) -> None:
         self._server.should_exit = True
-        self._thread.join(timeout=10)
+        # Sunucu kapanırken süren NVIDIA paketi kurulumunu durdurmak için 10 sn bekleyebilir.
+        self._thread.join(timeout=20)
 
 
-def _open_window(url: str, self_test: bool) -> bool:
+def _set_window_icon(window: object) -> None:
+    """Pencere ve görev çubuğu simgesini ayarlar (Windows)."""
+    if sys.platform != "win32" or not icon_path().is_file():
+        return
+    try:
+        from System.Drawing import Icon  # type: ignore[import-not-found]  # pythonnet
+
+        window.native.Icon = Icon(str(icon_path()))  # type: ignore[attr-defined]
+    except Exception as exc:  # noqa: BLE001
+        print(f"Pencere simgesi ayarlanamadı: {exc}")
+
+
+def _open_window(url: str, bridge: Bridge | None, self_test: bool) -> bool:
     """Arayüzü pencerede açar; pencere kapanınca döner. Açamazsa False döndürür."""
+    if not _webview2_available():
+        print("Edge WebView2 çalışma zamanı bulunamadı; tarayıcı açılacak.")
+        return False
     try:
         import webview
     except Exception as exc:  # noqa: BLE001  # kitaplık kurulu değil ya da sistem bileşeni eksik
@@ -164,7 +289,9 @@ def _open_window(url: str, self_test: bool) -> bool:
     window = webview.create_window(
         WINDOW_TITLE, url, width=1360, height=880, min_size=(960, 640), text_select=True
     )
-    result: dict[str, object] = {}
+    if bridge is not None:
+        bridge.window = window
+    outcome: dict[str, object] = {}
 
     def on_closing() -> bool | None:
         # False döndürmek kapanışı iptal eder.
@@ -173,6 +300,9 @@ def _open_window(url: str, self_test: bool) -> bool:
         return False
 
     window.events.closing += on_closing
+    before_show = getattr(window.events, "before_show", None)
+    if before_show is not None:
+        before_show += lambda: _set_window_icon(window)
 
     # Mikser ayarları tarayıcı deposunda tutulur; kalıcı olması için özel kip kapatılır.
     storage = paths.user_root() / "webview"
@@ -180,16 +310,12 @@ def _open_window(url: str, self_test: bool) -> bool:
     start_options = {"private_mode": False, "storage_path": str(storage)}
 
     def run_self_test() -> None:
-        # Sayfanın gerçekten yüklendiğini doğrular, sonra pencereyi kapatır.
+        from stemlab import selftest
+
         try:
-            deadline = time.monotonic() + 30
-            while time.monotonic() < deadline:
-                title = window.evaluate_js("document.title")
-                root = window.evaluate_js("document.getElementById('root')?.childElementCount ?? 0")
-                if title and root:
-                    result["title"] = title
-                    break
-                time.sleep(0.5)
+            selftest.run(window, url, outcome)
+        except Exception as exc:  # noqa: BLE001
+            outcome["error"] = f"{type(exc).__name__}: {exc}"
         finally:
             window.destroy()
 
@@ -203,14 +329,18 @@ def _open_window(url: str, self_test: bool) -> bool:
         return False
 
     if self_test:
-        if "title" not in result:
-            raise RuntimeError("Öz sınama: arayüz pencerede yüklenmedi.")
-        print(f"Öz sınama başarılı: pencere başlığı '{result['title']}'.")
+        if "error" in outcome or not outcome.get("ok"):
+            raise RuntimeError(f"Öz sınama başarısız: {outcome.get('error', 'tamamlanmadı')}")
+        print("Öz sınama başarılı.")
     return True
 
 
 def _serve_in_browser(url: str) -> None:
     webbrowser.open(url)
+    if sys.platform == "win32" and not (sys.__stdout__ and sys.__stdout__.isatty()):
+        # Konsolsuz çalışıyor: kapatmanın tek yolu bu ileti kutusu.
+        _message_box(f"stemlab tarayıcıda açıldı: {url}\n\nstemlab'i kapatmak için Tamam'a basın.")
+        return
     print(f"stemlab çalışıyor: {url}")
     print("Kapatmak için bu pencerede Ctrl+C tuşlarına basın.")
     try:
@@ -222,7 +352,7 @@ def _serve_in_browser(url: str) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     _redirect_output_if_windowed()
-    parser = argparse.ArgumentParser(prog="stemlab-app", description="stemlab masaüstü uygulaması")
+    parser = argparse.ArgumentParser(prog="stemlab", description="stemlab masaüstü uygulaması")
     parser.add_argument("--browser", action="store_true", help="pencere yerine tarayıcıda aç")
     parser.add_argument(
         "--port", type=int, default=DEFAULT_PORT, help=f"sunucu kapısı (varsayılan: {DEFAULT_PORT})"
@@ -230,38 +360,51 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--self-test",
         action="store_true",
-        help="pencereyi açıp arayüzün yüklendiğini doğrular ve kapanır (kurulum denetimi)",
+        help="pencereyi açar, kısa bir ayırma ve dışa aktarma yapar, sonucu denetler ve kapanır",
     )
     parser.add_argument("--version", action="version", version=f"stemlab {__version__}")
     args = parser.parse_args(argv)
 
     paths.ensure_tools_on_path()
+    identity = _windows_identity()  # noqa: F841  (süreç boyunca tutulur)
 
-    existing = None if args.self_test else _running_instance()
-    if existing:
-        # Uygulama zaten açık: aynı sunucuya bağlan.
-        if args.browser or not _open_window(existing, self_test=False):
-            webbrowser.open(existing)
-        return 0
+    if not args.self_test:
+        existing = _running_instance()
+        if existing:
+            # Uygulama zaten açık: penceresini öne getir.
+            if not _focus_existing_window():
+                webbrowser.open(existing)
+            return 0
 
-    server = _Server(_pick_port(0 if args.self_test else args.port))
+    fixed = None
+    if args.self_test:
+        import tempfile
+
+        fixed = Path(tempfile.mkdtemp(prefix="stemlab öz sınama "))
+    bridge = Bridge(fixed_folder=fixed)
     try:
+        server = _Server(_pick_port(0 if args.self_test else args.port), bridge)
         server.start()
     except Exception as exc:  # noqa: BLE001
-        print(f"Hata: {exc}")
+        if args.self_test:
+            print(f"Hata: {exc}")
+        else:
+            _message_box(f"stemlab başlatılamadı.\n\n{exc}", error=True)
         return 1
     if not args.self_test:
         _write_state(server.url)
     try:
         if args.browser:
             _serve_in_browser(server.url)
-        elif not _open_window(server.url, self_test=args.self_test):
+        elif not _open_window(server.url, bridge, self_test=args.self_test):
             if args.self_test:
                 print("Öz sınama: pencere açılamadı.")
                 return 1
             _serve_in_browser(server.url)
     except Exception as exc:  # noqa: BLE001
         print(f"Hata: {exc}")
+        if not args.self_test:
+            _message_box(f"stemlab beklenmedik bir hatayla kapandı.\n\n{exc}", error=True)
         return 1
     finally:
         if not args.self_test:

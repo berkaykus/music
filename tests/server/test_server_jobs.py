@@ -8,8 +8,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
-from fastapi.testclient import TestClient
-from server_helpers import done_job, make_wav, upload, wait_for, wait_status
+from server_helpers import done_job, local_client, make_wav, upload, wait_for, wait_status
 
 from stemlab.server import app as app_module
 from stemlab.server.app import create_app
@@ -151,7 +150,7 @@ def test_delete_running_after_timeout_is_finished_by_worker(client, engine, data
 
 
 def test_restart_reloads_jobs(engine, data_dir):
-    with TestClient(create_app(engine, data_dir)) as client:
+    with local_client(create_app(engine, data_dir)) as client:
         done = done_job(client)
         engine.gate = threading.Event()
         running, queued = (upload(client).json()["id"] for _ in range(2))
@@ -162,7 +161,7 @@ def test_restart_reloads_jobs(engine, data_dir):
     (data_dir / "jobs" / "aaaaaaaaaaaa").mkdir()
     (data_dir / "jobs" / "aaaaaaaaaaaa" / "job.json").write_text("{bozuk")
 
-    with TestClient(create_app(engine, data_dir)) as client:
+    with local_client(create_app(engine, data_dir)) as client:
         jobs = client.get("/api/jobs").json()
         assert [j["id"] for j in jobs] == [queued, running, done["id"]]
         for job in jobs[:2]:
@@ -173,7 +172,7 @@ def test_restart_reloads_jobs(engine, data_dir):
 
 
 def test_data_dir_is_not_shared_by_two_servers(client, engine, data_dir):
-    second = TestClient(create_app(engine, data_dir))
+    second = local_client(create_app(engine, data_dir))
     with pytest.raises(RuntimeError, match="başka bir stemlab sunucusu"), second:
         pass
     done_job(client)

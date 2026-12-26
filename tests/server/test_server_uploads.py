@@ -7,8 +7,7 @@ from urllib.parse import unquote
 
 import httpx
 import pytest
-from fastapi.testclient import TestClient
-from server_helpers import done_job, make_wav, upload
+from server_helpers import done_job, local_client, make_wav, upload
 
 from stemlab.server.app import create_app
 from stemlab.server.storage import safe_base_name, safe_filename
@@ -33,7 +32,7 @@ def small_limit(monkeypatch):
 
 
 def test_too_large(small_limit, engine, data_dir):
-    with TestClient(create_app(engine, data_dir)) as client:
+    with local_client(create_app(engine, data_dir)) as client:
         # bildirilen boyut payın altında: sınır akış sırasında yakalanır
         response = upload(client, content=make_wav(1.0))
         assert response.status_code == 413

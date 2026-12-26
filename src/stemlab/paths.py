@@ -51,7 +51,9 @@ def _tool_dirs() -> list[Path]:
     override = os.environ.get("STEMLAB_FFMPEG_DIR")
     if override:
         dirs.append(Path(override).expanduser())
-    # Kurulum betiğinin ffmpeg'i koyduğu yer.
+    # Kurulum programı: <uygulama>\\python\\python.exe ile <uygulama>\\ffmpeg yan yanadır.
+    dirs.append(Path(sys.executable).resolve().parent.parent / "ffmpeg")
+    # Kurulum betiğinin (windows/install.ps1) ffmpeg'i koyduğu yer.
     dirs.append(user_root() / "bin")
     return dirs
 

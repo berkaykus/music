@@ -7,14 +7,23 @@ from pathlib import Path
 
 import pytest
 import uvicorn
-from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from server_helpers import wait_for
+from server_helpers import local_client, wait_for
 from stub_engine import StubEngine
 
 from stemlab.server.app import create_app
+
+
+@pytest.fixture(autouse=True)
+def isolated_home(tmp_path_factory, monkeypatch) -> Path:
+    """Testler geliştiricinin gerçek model, günlük ve NVIDIA paketi klasörlerine dokunmasın."""
+    home = tmp_path_factory.mktemp("home")
+    monkeypatch.setenv("STEMLAB_HOME", str(home))
+    for name in ("STEMLAB_MODELS", "STEMLAB_DATA", "STEMLAB_DEV_CORS"):
+        monkeypatch.delenv(name, raising=False)
+    return home
 
 
 @pytest.fixture
@@ -30,7 +39,7 @@ def data_dir(tmp_path, monkeypatch) -> Path:
 
 @pytest.fixture
 def client(engine, data_dir):
-    with TestClient(create_app(engine, data_dir)) as c:
+    with local_client(create_app(engine, data_dir)) as c:
         yield c
 
 

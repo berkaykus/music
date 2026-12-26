@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
-import type { ExportFormat, ExportLayout, Job } from "../api/types";
+import type { ExportFormat, ExportLayout, FolderExport, Job } from "../api/types";
 import { childrenOf, rootsOf } from "../audio/mix";
 import {
   BITRATES,
@@ -19,46 +19,49 @@ import {
 } from "../lib/export-rules";
 import { bytes, clock, db, errorText, khz } from "../lib/format";
 import { useLeaveWarning, useNow } from "../lib/hooks";
+import { exportToFolder, lastFolder, pickFolder, saveBlob } from "../lib/save";
+import { useSystem } from "../lib/system";
 import { t } from "../strings";
+import { OpenFolderButton, Warnings } from "./SaveNotice";
 import { Dialog, Segmented } from "./ui";
 
-type Phase = { kind: "idle" } | { kind: "busy"; since: number; received: number | null } | { kind: "done"; name: string };
-
-function save(blob: Blob, name: string) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = name;
-  a.click();
-  // The browser reads the blob after click() returns; release it well after that.
-  setTimeout(() => URL.revokeObjectURL(url), 60_000);
-}
+type Phase = { kind: "idle" } | { kind: "busy"; since: number; received: number | null } | { kind: "picking" }
+  | { kind: "done"; name: string; warnings: string[] }
+  | { kind: "written"; result: FolderExport };
 
 export function ExportDialog({ job, levels, onClose }: { job: Job; levels: Record<string, number>; onClose: () => void }) {
   const { stems } = job;
-  const channels = job.source?.channels ?? 2;
+  const desktop = useSystem()?.desktop ?? false;
+  const [folder, setFolder] = useState(lastFolder);
   const main = rootsOf(stems).filter((s) => !s.silent).map((s) => s.name);
   const [picked, setPicked] = useState<string[]>(main);
   const [raw, setRaw] = useState<ExportChoice>({ layout: "separate", format: "wav", bitDepth: "24", sampleRate: null, bitrate: 320 });
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
   const [error, setError] = useState<string | null>(null);
   const abort = useRef<AbortController | null>(null);
-  const busy = phase.kind === "busy";
+  const picking = phase.kind === "picking";
+  const busy = phase.kind === "busy" || picking;
   const now = useNow(busy);
   useLeaveWarning(busy);
   useEffect(() => () => abort.current?.abort(), []);
 
+  // On a low window the result would otherwise appear below the visible part of the dialog.
+  const outcome = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (error || phase.kind === "written" || phase.kind === "done") outcome.current?.scrollIntoView({ block: "end" });
+  }, [error, phase.kind]);
+
   const mixdown = raw.layout === "mixdown";
   const selected = withoutDoubles(stems, picked, raw.layout);
   const count = mixdown ? Object.values(levels).filter((l) => l !== -Infinity).length : selected.length;
-  const choice = normalize(raw, count, channels);
+  const choice = normalize(raw, count);
   const set = (patch: Partial<ExportChoice>) => {
-    setRaw(normalize({ ...choice, ...patch }, count, channels));
+    setRaw(normalize({ ...choice, ...patch }, count));
     setPhase({ kind: "idle" });
   };
   const lossy = isLossy(choice.format);
   const multi = choice.layout === "multichannel";
-  const flacBlocked = multi && !formatAllowed("flac", "multichannel", count, channels);
+  const flacBlocked = multi && !formatAllowed("flac", "multichannel", count);
 
   const toggle = (name: string, on: boolean) => {
     setPicked(toggleStem(stems, selected, name, on, choice.layout));
@@ -74,13 +77,43 @@ export function ExportDialog({ job, levels, onClose }: { job: Job; levels: Recor
     .filter((s) => !s.silent && (!multi || childrenOf(stems, s.name).length === 0))
     .map((s) => s.name);
 
+  async function choosePath(): Promise<string | null> {
+    setError(null);
+    setPhase({ kind: "picking" });
+    try {
+      const path = await pickFolder();
+      if (path) setFolder(path);
+      return path;
+    } catch (e) {
+      setError(errorText(e));
+      return null;
+    } finally {
+      setPhase({ kind: "idle" });
+    }
+  }
+
+  async function submitToFolder() {
+    const target = folder ?? (await choosePath());
+    if (!target) return;
+    setError(null);
+    setPhase({ kind: "busy", since: Date.now(), received: null });
+    try {
+      const result = await exportToFolder(job.id, buildRequest(choice, selected, levels), target);
+      setPhase({ kind: "written", result });
+    } catch (e) {
+      setPhase({ kind: "idle" });
+      setFolder(lastFolder()); // forgotten when the server no longer accepts it
+      setError(errorText(e));
+    }
+  }
+
   async function submit() {
     setError(null);
     setPhase({ kind: "busy", since: Date.now(), received: null });
     abort.current = new AbortController();
     try {
       const body = buildRequest(choice, selected, levels);
-      const { blob, filename } = await api.exportJob(
+      const { blob, filename, warnings } = await api.exportJob(
         job.id,
         body,
         (received) => setPhase((p) => (p.kind === "busy" ? { ...p, received } : p)),
@@ -88,8 +121,8 @@ export function ExportDialog({ job, levels, onClose }: { job: Job; levels: Recor
       );
       const zip = choice.layout === "separate" && body.stems.length > 1;
       const name = filename ?? `${job.title}.${zip ? "zip" : choice.format}`;
-      save(blob, name);
-      setPhase({ kind: "done", name });
+      saveBlob(blob, name);
+      setPhase({ kind: "done", name, warnings });
     } catch (e) {
       setPhase({ kind: "idle" });
       if (!abort.current.signal.aborted) setError(errorText(e));
@@ -101,7 +134,7 @@ export function ExportDialog({ job, levels, onClose }: { job: Job; levels: Recor
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          void submit();
+          void (desktop ? submitToFolder() : submit());
         }}
       >
         <fieldset className="plain" disabled={busy}>
@@ -157,7 +190,7 @@ export function ExportDialog({ job, levels, onClose }: { job: Job; levels: Recor
               options={FORMATS.map((f: ExportFormat) => ({
                 value: f,
                 label: f.toUpperCase(),
-                disabled: !formatAllowed(f, choice.layout, count, channels),
+                disabled: !formatAllowed(f, choice.layout, count),
               }))}
               onChange={(format) => set({ format })}
             />
@@ -199,23 +232,48 @@ export function ExportDialog({ job, levels, onClose }: { job: Job; levels: Recor
           </div>
         </fieldset>
 
+        {desktop && (
+          <div className="target">
+            <span className="field-label">{t.export.folder}</span>
+            <span className={folder ? "path" : "muted"}>{folder ?? t.export.noFolder}</span>
+            <button type="button" className="button small" disabled={busy} onClick={() => void choosePath()}>
+              {folder ? t.export.changeFolder : t.export.pickFolder}
+            </button>
+          </div>
+        )}
+        <div className="outcome" ref={outcome}>
+        {phase.kind === "written" && (
+          <div className="written" role="status">
+            <p>{t.export.written(phase.result.files.length)}</p>
+            <ul className="files">{phase.result.files.map((f) => <li key={f}>{f}</li>)}</ul>
+            <Warnings list={phase.result.warnings} />
+            <div className="actions"><OpenFolderButton target={{ path: phase.result.folder }} /></div>
+          </div>
+        )}
+        {phase.kind === "done" && phase.warnings.length > 0 && (
+          <div className="written" role="status"><Warnings list={phase.warnings} /></div>
+        )}
         {error && <p className="error-box" role="alert">{error}</p>}
+        </div>
         <div className="dialog-actions">
           <div className="export-state" role="status">
             {phase.kind === "busy" && (
               <>
                 <span>
-                  {phase.received === null ? t.export.preparing : t.export.receiving(bytes(phase.received))}{" "}
+                  {desktop ? t.export.writing : phase.received === null ? t.export.preparing : t.export.receiving(bytes(phase.received))}{" "}
                   <span className="num" aria-hidden="true">{clock((now - phase.since) / 1000)}</span>
                 </span>
                 <progress aria-label={t.export.preparing} />
                 {phase.received === null && <small>{t.export.preparingHint}</small>}
               </>
             )}
+            {picking && t.save.picking}
             {phase.kind === "done" && t.export.done(phase.name)}
+            {phase.kind === "written" && t.export.written(phase.result.files.length)}
             {phase.kind === "idle" && (count ? t.export.summary(count) : mixdown ? t.export.noneAudible : t.export.noneSelected)}
           </div>
-          {busy ? (
+          {/* Writing to a folder cannot be stopped: the contract has no route for it. */}
+          {busy ? !desktop && (
             <button type="button" className="button" onClick={() => abort.current?.abort()}>{t.export.abort}</button>
           ) : (
             <>

@@ -48,6 +48,8 @@ function Progress({ job, offline, onChange }: { job: Job; offline: boolean; onCh
   const [error, setError] = useState<string | null>(null);
   const now = useNow(true);
   const queued = job.status === "queued";
+  // There is no stage for the first-use model download; the engine's message is the only sign of it.
+  const downloading = !queued && /^Model indiriliyor/i.test(job.message);
   const stages = ["decode", "separate", "split_drums", "split_vocals", "finalize"].filter(
     (s) => !s.startsWith("split_") || s === job.stage || job.options[s as "split_drums" | "split_vocals"],
   );
@@ -74,6 +76,7 @@ function Progress({ job, offline, onChange }: { job: Job; offline: boolean; onCh
       <h1>{job.title}</h1>
       <p className="progress-message" role="status">
         {queued ? t.progress.queued(job.queue_position) : job.message}
+        {downloading && <small>{t.progress.download}</small>}
       </p>
       <div className="progress-figure" aria-hidden="true">{queued ? t.status.queued : percent(job.progress)}</div>
       <progress max={1} value={queued ? 0 : job.progress} aria-label={t.progress.label} />

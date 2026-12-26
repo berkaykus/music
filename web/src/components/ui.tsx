@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useId, useRef, type ReactNode } from "react";
 
 const PATHS = {
   play: "M7 4.5v15l12.5-7.5z",
@@ -65,6 +65,7 @@ export function Dialog(props: {
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const title = useId();
   useEffect(() => {
     const dialog = ref.current!;
     dialog.showModal();
@@ -74,18 +75,20 @@ export function Dialog(props: {
     <dialog
       ref={ref}
       className={props.className}
-      aria-labelledby="dialog-title"
+      aria-labelledby={title}
       onKeyDown={(e) => {
         if (e.key !== "Escape") return;
+        e.stopPropagation(); // a dialog opened from another one closes alone
         e.preventDefault();
         if (!props.locked) props.onClose();
       }}
       onCancel={(e) => {
+        if (e.target !== e.currentTarget) return;
         e.preventDefault();
         if (!props.locked) props.onClose();
       }}
     >
-      <h2 id="dialog-title">{props.title}</h2>
+      <h2 id={title}>{props.title}</h2>
       {props.children}
     </dialog>
   );

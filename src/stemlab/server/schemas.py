@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, BeforeValidator, Field
+from pydantic import BaseModel, BeforeValidator, Field, model_validator
 
 from stemlab.types import BitDepth, ExportFormat, ExportLayout
 
@@ -139,6 +139,62 @@ class HealthOut(BaseModel):
     backend: str
 
 
+class PathsOut(BaseModel):
+    data: str
+    models: str
+    logs: str
+
+
+class DiskOut(BaseModel):
+    jobs_bytes: int
+    models_bytes: int
+    free_bytes: int
+
+
+class GpuTaskOut(BaseModel):
+    state: Literal["idle", "running", "done", "error", "cancelled"] = "idle"
+    progress: float = 0.0
+    message: str = ""
+
+
+class GpuPackOut(BaseModel):
+    supported: bool
+    nvidia_detected: bool
+    gpu_name: str | None
+    installed: bool
+    active: bool
+    needs_restart: bool
+    version: str | None
+    download_mb: int
+    task: GpuTaskOut
+
+
+class SystemOut(BaseModel):
+    version: str
+    desktop: bool
+    device: str
+    device_name: str
+    backend: str
+    paths: PathsOut
+    disk: DiskOut
+    gpu_pack: GpuPackOut
+
+
+class PickedFolderOut(BaseModel):
+    path: str | None
+
+
+class OpenFolderRequest(BaseModel):
+    which: Literal["data", "models", "logs"] | None = None
+    path: str | None = None
+
+    @model_validator(mode="after")
+    def _exactly_one(self) -> OpenFolderRequest:
+        if (self.which is None) == (self.path is None):
+            raise ValueError("'which' ya da 'path' alanlarından yalnızca biri verilmeli")
+        return self
+
+
 class PeaksOut(BaseModel):
     points: int
     peaks: list[float]
@@ -161,3 +217,13 @@ class ExportRequest(BaseModel):
     bitrate_kbps: int = Field(320, ge=32, le=512)
     layout: ExportLayout = "separate"
     gains_db: dict[str, GainDb] = Field(default_factory=dict)
+
+
+class FolderExportRequest(ExportRequest):
+    folder: str
+
+
+class FolderExportOut(BaseModel):
+    folder: str
+    files: list[str]
+    warnings: list[str]

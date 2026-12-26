@@ -14,6 +14,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 import soundfile as sf
+from fastapi.testclient import TestClient
 
 TERMINAL = {"done", "error", "cancelled"}
 
@@ -46,6 +47,12 @@ def held_open(path: Path):
         for name in ("unlink", "remove", "replace", "rename"):
             patch.setattr(os, name, guard(getattr(os, name)))
         yield
+
+
+def local_client(app, base_url: str = "http://127.0.0.1:8000", **kwargs) -> TestClient:
+    """Gerçek kullanımdaki gibi geri döngü adresinden bağlanan istemci. TestClient'ın
+    varsayılan ``testserver`` adresini istek denetimi (doğru olarak) reddeder."""
+    return TestClient(app, base_url=base_url, **kwargs)
 
 
 def make_wav(seconds: float = 1.0, rate: int = 44100, channels: int = 2) -> bytes:

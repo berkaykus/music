@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import json
 import logging
 import mimetypes
+import shutil
 import zipfile
 from pathlib import Path
+from urllib.parse import quote
 
 from fastapi import HTTPException
 from starlette.responses import FileResponse
@@ -22,6 +25,8 @@ from .storage import Storage, safe_base_name
 log = logging.getLogger("stemlab.server")
 
 FLAC_MAX_CHANNELS = 8
+_DISK_FULL = {errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)}
+_NEARLY_FULL = 8 * 1024 * 1024
 MEDIA_TYPES = {
     ".wav": "audio/wav",
     ".flac": "audio/flac",
@@ -79,8 +84,9 @@ def select_stems(job: Job, request: ExportRequest) -> list[str]:
     return names
 
 
-def run_export(engine: Engine, storage: Storage, job: Job, request: ExportRequest) -> FileResponse:
-    """Engelleyici; iş parçacığı havuzunda çağrılır."""
+def prepare_export(
+    storage: Storage, job: Job, request: ExportRequest
+) -> tuple[list[StemFile], ExportOptions]:
     names = select_stems(job, request)
     by_name = {s.name: s for s in job.stems}
     files = [
@@ -96,8 +102,6 @@ def run_export(engine: Engine, storage: Storage, job: Job, request: ExportReques
     ]
     if not all(f.path.is_file() for f in files):
         raise HTTPException(404, "Kanal dosyası diskte bulunamadı.")
-
-    base_name = safe_base_name(job.filename)
     gains = {n: g for n, g in request.gains_db.items() if n in names}
     options = ExportOptions(
         format=request.format,
@@ -106,31 +110,72 @@ def run_export(engine: Engine, storage: Storage, job: Job, request: ExportReques
         bitrate_kbps=request.bitrate_kbps,
         layout=request.layout,
         gains_db=gains if request.layout == "mixdown" else {},
-        base_name=base_name,
+        base_name=safe_base_name(job.filename),
     )
+    return files, options
+
+
+def write_export(
+    engine: Engine, files: list[StemFile], out_dir: Path, options: ExportOptions
+) -> tuple[list[Path], list[str]]:
+    """Dosyaları yazar; motor destekliyorsa kırpma gibi uyarıları da döndürür."""
+    with_warnings = getattr(engine, "export_with_warnings", None)
+    if with_warnings is not None:
+        outputs, warnings = with_warnings(files, out_dir, options)
+    else:
+        outputs, warnings = engine.export(files, out_dir, options), []
+    if not outputs:
+        raise RuntimeError("motor dosya üretmedi")
+    return [Path(p) for p in outputs], list(warnings)
+
+
+def disk_is_full(exc: BaseException, folder: Path) -> bool:
+    """libsndfile ve ffmpeg dolu diski ``OSError`` olarak bildirmez; o zaman boş alana bakılır."""
+    cause: BaseException | None = exc
+    while cause is not None:
+        if isinstance(cause, OSError) and (
+            cause.errno in _DISK_FULL or getattr(cause, "winerror", None) in (39, 112)
+        ):
+            return True
+        cause = cause.__cause__ or cause.__context__
+    if isinstance(exc, (OSError, ValueError)):
+        return False
+    try:
+        return shutil.disk_usage(folder).free < _NEARLY_FULL
+    except OSError:
+        return False
+
+
+def run_export(engine: Engine, storage: Storage, job: Job, request: ExportRequest) -> FileResponse:
+    """Engelleyici; iş parçacığı havuzunda çağrılır."""
+    files, options = prepare_export(storage, job, request)
     workdir = storage.new_tmp("export")
     try:
         out_dir = workdir / "out"
         out_dir.mkdir()
-        outputs = [Path(p) for p in engine.export(files, out_dir, options)]
-        if not outputs:
-            raise RuntimeError("motor dosya üretmedi")
+        outputs, warnings = write_export(engine, files, out_dir, options)
         if len(outputs) == 1:
             result = outputs[0]
         else:
-            result = workdir / f"{base_name} - kanallar.zip"
+            result = workdir / f"{options.base_name} - kanallar.zip"
             _zip(outputs, result)
-        return TemporaryFileResponse(result, workdir, storage.janitor)
+        response = TemporaryFileResponse(result, workdir, storage.janitor)
+        if warnings:
+            response.headers["X-Stemlab-Warnings"] = quote(
+                json.dumps(warnings, ensure_ascii=False), safe=""
+            )
+        return response
     except BaseException as exc:
+        full = disk_is_full(exc, workdir)  # geçici dosyalar silinmeden önce bakılır
         storage.janitor.discard(workdir)
         if isinstance(exc, ValueError):
             raise HTTPException(422, f"Dışa aktarma seçenekleri uygun değil: {exc}") from exc
-        if isinstance(exc, OSError) and exc.errno == errno.ENOSPC:
+        if not isinstance(exc, Exception):
             raise
-        if isinstance(exc, Exception):
-            log.exception("Dışa aktarma başarısız: %s", job.id)
-            raise HTTPException(500, "Dışa aktarma başarısız oldu.") from exc
-        raise
+        log.exception("Dışa aktarma başarısız: %s", job.id)
+        if full:
+            raise HTTPException(507, "Sunucunun diskinde yer kalmadı.") from exc
+        raise HTTPException(500, "Dışa aktarma başarısız oldu.") from exc
 
 
 def _zip(files: list[Path], target: Path) -> None:

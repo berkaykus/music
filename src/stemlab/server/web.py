@@ -23,9 +23,10 @@ def web_dist_dir() -> Path:
     override = os.environ.get("STEMLAB_WEB_DIST")
     if override:
         return Path(override).expanduser().resolve()
-    in_repo = Path(__file__).resolve().parents[3] / "web" / "dist"
-    if in_repo.is_dir():
-        return in_repo
+    package = Path(__file__).resolve().parents[1]
+    for folder in (package / "webui", package.parents[1] / "web" / "dist"):
+        if (folder / "index.html").is_file():
+            return folder
     return (Path.cwd() / "web" / "dist").resolve()  # paket kurulu, depo klasöründen çalışıyor
 
 

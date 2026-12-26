@@ -1,4 +1,4 @@
-import type { ExportRequest, Health, Job, JobOptions, Preset } from "./types";
+import type { ExportRequest, FolderExport, FolderName, Health, Job, JobOptions, Preset, System } from "./types";
 
 const BASE = "/api";
 
@@ -28,15 +28,37 @@ async function request(path: string, init?: RequestInit): Promise<Response> {
 
 const get = async <T>(path: string, signal?: AbortSignal) => (await request(path, { signal })).json() as Promise<T>;
 
+const post = (path: string, body?: unknown, signal?: AbortSignal) =>
+  request(path, {
+    method: "POST",
+    ...(body === undefined ? {} : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
+    signal,
+  });
+const postForSystem = async (path: string) => (await post(path)).json() as Promise<System>;
+
+export interface Download {
+  blob: Blob;
+  filename: string | null;
+  warnings: string[];
+}
+
 const jobPath = (id: string) => `/jobs/${encodeURIComponent(id)}`;
 const stemPath = (id: string, stem: string) => `${jobPath(id)}/stems/${encodeURIComponent(stem)}`;
 
 export const api = {
   health: () => get<Health>("/health"),
+  system: () => get<System>("/system"),
+  gpuInstall: () => postForSystem("/system/gpu-pack/install"),
+  gpuCancel: () => postForSystem("/system/gpu-pack/cancel"),
+  gpuRemove: () => postForSystem("/system/gpu-pack/remove"),
+  openFolder: async (target: { which: FolderName } | { path: string }) => void (await post("/system/open-folder", target)),
+  pickFolder: async () => ((await (await post("/system/pick-folder")).json()) as { path: string | null }).path,
+  exportToFolder: async (id: string, body: ExportRequest, folder: string) =>
+    (await post(`${jobPath(id)}/export-to-folder`, { ...body, folder })).json() as Promise<FolderExport>,
   presets: () => get<Preset[]>("/presets"),
   jobs: () => get<Job[]>("/jobs"),
   job: (id: string) => get<Job>(jobPath(id)),
-  cancel: async (id: string) => (await request(`${jobPath(id)}/cancel`, { method: "POST" })).json() as Promise<Job>,
+  cancel: async (id: string) => (await post(`${jobPath(id)}/cancel`)).json() as Promise<Job>,
   remove: async (id: string) => void (await request(jobPath(id), { method: "DELETE" })),
   peaks: async (id: string, stem: string, points: number) =>
     (await get<{ peaks: number[] }>(`${stemPath(id, stem)}/peaks?points=${points}`)).peaks,
@@ -45,7 +67,10 @@ export const api = {
   eventsUrl: (id: string) => `${BASE}${jobPath(id)}/events`,
   sourceAudioUrl: (id: string) => `${BASE}${jobPath(id)}/source/audio`,
   stemAudioUrl: (id: string, stem: string) => `${BASE}${stemPath(id, stem)}/audio`,
-  stemDownloadUrl: (id: string, stem: string) => `${BASE}${stemPath(id, stem)}/download?format=wav&bit_depth=24`,
+  downloadStem: async (id: string, stem: string): Promise<Download> => {
+    const res = await request(`${stemPath(id, stem)}/download?format=wav&bit_depth=24`);
+    return { ...describe(res), blob: await res.blob() };
+  },
 
   /** XMLHttpRequest because fetch reports no upload progress. */
   createJob(file: File, options: JobOptions, onProgress: (fraction: number) => void, signal: AbortSignal): Promise<Job> {
@@ -74,13 +99,8 @@ export const api = {
     body: ExportRequest,
     onBytes: (received: number, total: number | null) => void,
     signal: AbortSignal,
-  ): Promise<{ blob: Blob; filename: string | null }> {
-    const res = await request(`${jobPath(id)}/export`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(body),
-      signal,
-    });
+  ): Promise<Download> {
+    const res = await post(`${jobPath(id)}/export`, body, signal);
     const total = Number(res.headers.get("content-length")) || null;
     let received = 0;
     onBytes(0, total);
@@ -95,9 +115,25 @@ export const api = {
       }),
     );
     const blob = await new Response(counted).blob();
-    return { blob, filename: filenameFrom(res.headers.get("content-disposition")) };
+    return { ...describe(res), blob };
   },
 };
+
+const describe = (res: Response) => ({
+  filename: filenameFrom(res.headers.get("content-disposition")),
+  warnings: warningsFrom(res.headers.get("x-stemlab-warnings")),
+});
+
+/** URL-encoded JSON list of messages. A malformed header must not cost the user the file. */
+export function warningsFrom(header: string | null): string[] {
+  if (!header) return [];
+  try {
+    const list: unknown = JSON.parse(decodeURIComponent(header));
+    return Array.isArray(list) ? list.filter((w): w is string => typeof w === "string") : [];
+  } catch {
+    return [];
+  }
+}
 
 export function filenameFrom(disposition: string | null): string | null {
   if (!disposition) return null;

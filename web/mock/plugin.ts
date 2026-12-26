@@ -4,13 +4,16 @@
  * Follows the finished server where the document is silent (409 before "done", delayed cancel…).
  *
  * File names steer the outcome: "*hata*" fails while separating, "*bozuk*" is rejected with 400.
+ * "*ilk*" starts with a model download. `POST /api/__mock` merges its JSON body into the system
+ * state (e.g. {"desktop":true,"gpu_pack":{"nvidia_detected":true}}); MOCK_DESKTOP=1 starts in desktop mode.
+ * {"install":"fail"} makes the next pack installation fail.
  * MOCK_SECONDS sets the length of the generated song, MOCK_JOB_SECONDS the time a job takes.
  */
 import { randomBytes } from "node:crypto";
 import { createReadStream, statSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Connect, Plugin } from "vite";
-import type { ExportRequest, Job, JobOptions, Preset, Stem } from "../src/api/types";
+import type { ExportRequest, Job, JobOptions, Preset, Stem, System } from "../src/api/types";
 import { CHILDREN, MAIN, RATE, encode, preview, samples } from "./synth.ts";
 
 const SECONDS = Number(process.env.MOCK_SECONDS ?? 64);
@@ -48,6 +51,77 @@ const STAGES: [stage: string, message: string, weight: number][] = [
 ];
 
 const CANCELLING = "İptal ediliyor…";
+const system: System = {
+  version: "0.1.0", desktop: process.env.MOCK_DESKTOP === "1", device: "cpu", device_name: "Mock CPU", backend: "mock",
+  paths: {
+    data: "C:\\Users\\Deniz\\AppData\\Local\\stemlab\\data",
+    models: "C:\\Users\\Deniz\\AppData\\Local\\stemlab\\models",
+    logs: "C:\\Users\\Deniz\\AppData\\Local\\stemlab\\logs",
+  },
+  disk: { jobs_bytes: 4_812_000_000, models_bytes: 1_730_000_000, free_bytes: 182_000_000_000 },
+  gpu_pack: {
+    supported: true, nvidia_detected: false, gpu_name: null, installed: false, active: false, needs_restart: false,
+    version: null, download_mb: 2600, task: { state: "idle", progress: 0, message: "" },
+  },
+};
+let failInstall = false;
+let install: NodeJS.Timeout | undefined;
+/** Folders handed out by pick-folder in this session, and the files written to each. */
+const folders = new Map<string, Set<string>>();
+
+function startInstall() {
+  const { gpu_pack: pack } = system;
+  pack.task = { state: "running", progress: 0, message: "NVIDIA hızlandırma paketi indiriliyor…" };
+  install = setInterval(() => {
+    pack.task.progress = Math.min(1, pack.task.progress + 0.05);
+    pack.task.message = "NVIDIA hızlandırma paketi indiriliyor ve kuruluyor…";
+    if (failInstall && pack.task.progress > 0.3) {
+      failInstall = false;
+      pack.task = { state: "error", progress: 0.3, message: "NVIDIA hızlandırma paketi kurulamadı. İnternet bağlantısını ve boş disk alanını denetleyip yeniden deneyin.\nERROR: Could not find a version that satisfies the requirement torch" };
+      clearInterval(install);
+    } else if (pack.task.progress >= 1) {
+      pack.task = { state: "done", progress: 1, message: "Kuruldu." };
+      Object.assign(pack, { installed: true, needs_restart: true, version: "2.11.0+cu128" });
+      clearInterval(install);
+    }
+  }, 400);
+}
+
+async function systemApi(req: IncomingMessage, res: ServerResponse, path: string) {
+  const { gpu_pack: pack } = system;
+  if (path === "/system") return json(res, 200, system);
+  if (path === "/system/gpu-pack/install") {
+    if (pack.task.state === "running") return json(res, 409, { detail: "Kurulum zaten sürüyor." });
+    startInstall();
+    return json(res, 202, system);
+  }
+  if (path === "/system/gpu-pack/cancel") {
+    clearInterval(install);
+    pack.task.message = "İptal ediliyor…";
+    install = setTimeout(() => {
+      pack.task = { state: "cancelled", progress: 0, message: "Kurulum iptal edildi." };
+    }, 1500);
+    return json(res, 200, system);
+  }
+  if (path === "/system/gpu-pack/remove") {
+    Object.assign(pack, { installed: false, needs_restart: false, version: null, task: { state: "idle", progress: 0, message: "" } });
+    return json(res, 200, system);
+  }
+  if (!system.desktop) return json(res, 404, { detail: "Bu işlem yalnızca masaüstü uygulamasında kullanılabilir." });
+  if (path === "/system/pick-folder") {
+    await new Promise((r) => setTimeout(r, 2500));
+    const folder = "D:\\Müzik\\Kanallar\\Yeni albüm çalışmaları";
+    if (!folders.has(folder)) folders.set(folder, new Set());
+    return json(res, 200, { path: folder });
+  }
+  if (path === "/system/open-folder") {
+    const body = JSON.parse((await readBody(req)).toString()) as { which?: string; path?: string };
+    if (body.path && !folders.has(body.path)) return json(res, 403, { detail: "Bu klasör açılamaz." });
+    return res.writeHead(204).end();
+  }
+  return json(res, 404, { detail: "Not Found" });
+}
+
 const jobs = new Map<string, Job>();
 /** Jobs asked to stop while running; the runner notices at its next step, like the real engine. */
 const stopping = new Set<string>();
@@ -119,6 +193,7 @@ async function run(job: Job) {
     let acc = 0;
     const current = stages.find((s) => (acc += s[2] / total) > p) ?? stages.at(-1)!;
     Object.assign(job, { progress: Math.min(0.99, p), stage: current[0], message: job.message === CANCELLING ? CANCELLING : current[1] });
+    if (job.filename.includes("ilk") && p > 0.1 && p < 0.6 && job.message !== CANCELLING) job.message = `Model indiriliyor (%${Math.round((p - 0.1) * 40) * 5}, 699 MB)…`;
     if (job.filename.includes("hata") && p > 0.4) {
       Object.assign(job, { status: "error", finished_at: new Date().toISOString(), error: "Ayırma yarıda kaldı: ekran kartı belleği yetersiz (gereken 7,2 GB, boş 3,9 GB). Hızlı ön ayarı deneyin ya da işlemci ile çalıştırın." });
       break;
@@ -203,7 +278,17 @@ function peaksOf(name: string, points: number): number[] {
 async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
   const path = url.pathname.replace(/^\/api/, "");
   const method = req.method ?? "GET";
-  if (path === "/health") return json(res, 200, { status: "ok", version: "0.1.0", device: "cpu", device_name: "Mock CPU", backend: "mock" });
+  if (path === "/health") return json(res, 200, { status: "ok", version: "0.1.0", device: system.device, device_name: system.device_name, backend: "mock" });
+  if (path === "/__mock") {
+    const { gpu_pack, disk, install: next, ...rest } = JSON.parse((await readBody(req)).toString());
+    failInstall = next === "fail";
+    clearInterval(install);
+    Object.assign(system, rest);
+    Object.assign(system.disk, disk);
+    Object.assign(system.gpu_pack, gpu_pack);
+    return json(res, 200, system);
+  }
+  if (path === "/system" || path.startsWith("/system/")) return systemApi(req, res, path);
   if (path === "/presets") return json(res, 200, PRESETS);
   if (path === "/jobs" && method === "GET")
     return json(res, 200, [...jobs.values()].sort((a, b) => b.created_at.localeCompare(a.created_at)));
@@ -270,8 +355,12 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
     }
     return attachment(res, `${job.title} - ${LABELS[name]![0]}.wav`, "audio/wav", encode(samples(name, SECONDS), ["-ac", "2", "-c:a", "pcm_s24le", "-f", "wav", "-"]));
   }
-  if (rest === "export" && method === "POST") {
-    const body = JSON.parse((await readBody(req)).toString()) as ExportRequest;
+  if ((rest === "export" || rest === "export-to-folder") && method === "POST") {
+    const toFolder = rest === "export-to-folder";
+    if (toFolder && !system.desktop) return json(res, 404, { detail: "Bu işlem yalnızca masaüstü uygulamasında kullanılabilir." });
+    const body = JSON.parse((await readBody(req)).toString()) as ExportRequest & { folder?: string };
+    const written = folders.get(body.folder ?? "");
+    if (toFolder && !written) return json(res, 403, { detail: "Bu klasör bu oturumda seçilmedi. Klasörü yeniden seçin." });
     const known = body.stems.every((name) => job.stems.some((s) => s.name === name));
     if (!known) return json(res, 422, { detail: "Bilinmeyen kanal." });
     if (body.layout === "multichannel" && !["wav", "flac"].includes(body.format))
@@ -281,6 +370,22 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
     if (Object.values(body.gains_db ?? {}).some((g) => g === null || g < -120 || g > 24))
       return json(res, 422, { detail: "Kazanç -120 ile +24 dB arasında olmalı." });
     await new Promise((r) => setTimeout(r, 2500));
+    const warnings = body.layout === "mixdown" && body.bit_depth !== "32f"
+      ? ["Miks 0 dBFS'yi 2,1 dB aşıyordu; kırpılmaması için bütün miks -2,4 dB kısıldı."]
+      : body.layout === "separate" && body.stems.includes("drums") && body.bit_depth !== "32f"
+        ? ["drums: tepe düzeyi +0,8 dBFS, 0 dBFS üstü kırpıldı. Kayıpsız aktarım için WAV 32 bit kayan nokta seçin."]
+        : [];
+    if (toFolder) {
+      const names = body.layout === "separate" ? body.stems : [body.layout === "mixdown" ? "mix" : "multitrack"];
+      const files = names.map((n) => {
+        let file = `${job.title} - ${n}.${body.format}`;
+        for (let i = 2; written!.has(file); i++) file = `${job.title} - ${n} (${i}).${body.format}`;
+        written!.add(file);
+        return file;
+      });
+      return json(res, 200, { folder: body.folder, files, warnings });
+    }
+    if (warnings.length) res.setHeader("x-stemlab-warnings", encodeURIComponent(JSON.stringify(warnings)));
     if (body.layout === "separate" && body.stems.length !== 1)
       return attachment(res, `${job.title}.zip`, "application/zip", Buffer.concat([Buffer.from("PK\x05\x06"), Buffer.alloc(18)]));
     return attachment(res, `${job.title}.${body.format}`, "application/octet-stream", Buffer.alloc(4096));

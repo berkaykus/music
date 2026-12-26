@@ -22,21 +22,28 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from pydantic import ValidationError
 
 from stemlab import __version__, paths
-from stemlab.types import Engine, ExportFormat
+from stemlab.types import DesktopBridge, Engine, ExportFormat
 
 from .exports import run_export
+from .folders import DesktopFolders, export_to_folder
+from .guard import LocalRequestGuard
 from .jobs import JobEntry, JobManager, MissingFileError
 from .previews import SOURCE_PREVIEW
 from .schemas import (
     BitDepthIn,
     ExportRequest,
+    FolderExportOut,
+    FolderExportRequest,
     HealthOut,
     Job,
     JobOptions,
+    OpenFolderRequest,
     PeaksOut,
+    PickedFolderOut,
     PresetOut,
 )
 from .storage import Storage
+from .system import GpuPackTask, build_system_router, system_folders
 from .uploads import receive_upload
 from .web import build_web_router, web_dist_dir
 
@@ -95,22 +102,34 @@ StemName = Annotated[str, Depends(_get_stem)]
 Points = Annotated[int, Query(ge=1, le=20000)]
 
 
-def create_app(engine: Engine | None = None, data_dir: Path | None = None) -> FastAPI:
-    """Uygulamayı kurar. İş kuyruğu lifespan ile başlar (testte ``with TestClient(app)``)."""
+def create_app(
+    engine: Engine | None = None,
+    data_dir: Path | None = None,
+    desktop: DesktopBridge | None = None,
+    bind_host: str = "127.0.0.1",
+) -> FastAPI:
+    """Uygulamayı kurar. İş kuyruğu lifespan ile başlar (testte ``with TestClient(app)``).
+
+    ``desktop`` verilirse klasör uç noktaları açılır. ``bind_host`` sunucunun dinleyeceği
+    adrestir; istek denetimi buna göre yapılır (kapı, gelen bağlantıdan okunur).
+    """
     if engine is None:
         from stemlab.engine import get_engine
 
         engine = get_engine()
     storage = Storage(Path(data_dir) if data_dir else paths.data_dir())
     manager = JobManager(engine, storage)
+    gpu_task = GpuPackTask()
     max_upload = int(float(os.environ.get("STEMLAB_MAX_UPLOAD_MB") or 1024) * 1024 * 1024)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await run_in_threadpool(manager.start)
+        gpu_task.start_cleanup()
         try:
             yield
         finally:
+            await run_in_threadpool(gpu_task.stop)
             await run_in_threadpool(manager.stop)
 
     app = FastAPI(
@@ -122,14 +141,22 @@ def create_app(engine: Engine | None = None, data_dir: Path | None = None) -> Fa
         openapi_url="/api/openapi.json",
     )
     app.state.jobs = manager
-    if os.environ.get("STEMLAB_DEV_CORS") == "1":
+    dev = os.environ.get("STEMLAB_DEV_CORS") == "1"
+    if dev:
         app.add_middleware(
             CORSMiddleware,
             allow_origins=["*"],
             allow_methods=["*"],
             allow_headers=["*"],
-            expose_headers=["Content-Disposition", "Content-Range", "Accept-Ranges"],
+            expose_headers=[
+                "Content-Disposition",
+                "Content-Range",
+                "Accept-Ranges",
+                "X-Stemlab-Warnings",
+            ],
         )
+    # Son eklenen en dıştadır: denetim her şeyden önce çalışır.
+    app.add_middleware(LocalRequestGuard, bind_host=bind_host, allow_dev_origins=dev)
     _add_error_handlers(app)
 
     def preview(job: Job, name: str) -> FileResponse:
@@ -140,12 +167,15 @@ def create_app(engine: Engine | None = None, data_dir: Path | None = None) -> Fa
             path, media_type="audio/mpeg", headers={"Cache-Control": "private, max-age=3600"}
         )
 
+    def ensure_not_deleted(job: Job) -> None:
+        if manager.get(job.id) is None:  # aktarım sürerken iş silindi
+            raise HTTPException(404, "İş bulunamadı.") from None
+
     def export_files(job: Job, body: ExportRequest) -> FileResponse:
         try:
             return run_export(engine, storage, job, body)
         except HTTPException:
-            if manager.get(job.id) is None:  # aktarım sürerken iş silindi
-                raise HTTPException(404, "İş bulunamadı.") from None
+            ensure_not_deleted(job)
             raise
 
     # -- genel --------------------------------------------------------------------
@@ -253,6 +283,39 @@ def create_app(engine: Engine | None = None, data_dir: Path | None = None) -> Fa
     @app.post("/api/jobs/{job_id}/export", response_class=FileResponse)
     def export_job(job: DoneJob, body: ExportRequest) -> FileResponse:
         return export_files(job, body)
+
+    # -- sistem ve masaüstü -----------------------------------------------------------
+    app.include_router(
+        build_system_router(
+            engine, storage.root, storage.jobs, gpu_task, desktop=desktop is not None
+        )
+    )
+    if desktop is not None:  # köprü yoksa bu yollar yoktur (404)
+        folders = DesktopFolders(desktop)
+
+        @app.post("/api/system/pick-folder")
+        async def pick_folder() -> PickedFolderOut:
+            chosen = await folders.pick()
+            return PickedFolderOut(path=None if chosen is None else str(chosen))
+
+        @app.post("/api/system/open-folder", status_code=204)
+        def open_folder(body: OpenFolderRequest) -> Response:
+            if body.which is not None:
+                target = system_folders(storage.root)[body.which]
+                target.mkdir(parents=True, exist_ok=True)
+            else:
+                target = folders.require_picked(body.path or "")
+            folders.open(target)
+            return Response(status_code=204)
+
+        @app.post("/api/jobs/{job_id}/export-to-folder")
+        def export_job_to_folder(job: DoneJob, body: FolderExportRequest) -> FolderExportOut:
+            folder = folders.require_picked(body.folder)
+            try:
+                return export_to_folder(engine, storage, job, folder, body)
+            except HTTPException:
+                ensure_not_deleted(job)
+                raise
 
     # -- bilinmeyen /api yolları ve web arayüzü (en sonda) -----------------------------
     @app.api_route(

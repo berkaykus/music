@@ -6,8 +6,9 @@ import sys
 import types
 
 import pytest
-from fastapi.testclient import TestClient
+from server_helpers import local_client
 
+from stemlab.server import web
 from stemlab.server.app import create_app
 from stemlab.server.schemas import STEM_COLORS, STEM_LABELS
 from stemlab.types import DRUM_SUBSTEMS, MAIN_STEMS, VOCAL_SUBSTEMS
@@ -47,7 +48,7 @@ def test_web_dist_with_spa_fallback(engine, tmp_path, monkeypatch):
     (dist / "assets" / "app.js").write_text("1")
     (tmp_path / "gizli.txt").write_text("gizli")
     monkeypatch.setenv("STEMLAB_WEB_DIST", str(dist))
-    with TestClient(create_app(engine, tmp_path / "data")) as client:
+    with local_client(create_app(engine, tmp_path / "data")) as client:
         assert "arayuz" in client.get("/").text
         assert "arayuz" in client.get("/gecmis/123").text
         assert "javascript" in client.get("/assets/app.js").headers["content-type"]
@@ -71,7 +72,7 @@ def test_web_dist_with_spa_fallback(engine, tmp_path, monkeypatch):
 @pytest.mark.parametrize("enabled", [True, False])
 def test_dev_cors(engine, data_dir, monkeypatch, enabled):
     monkeypatch.setenv("STEMLAB_DEV_CORS", "1" if enabled else "0")
-    with TestClient(create_app(engine, data_dir)) as client:
+    with local_client(create_app(engine, data_dir)) as client:
         headers = client.get("/api/health", headers={"Origin": "http://localhost:5173"}).headers
     assert ("access-control-allow-origin" in headers) is enabled
 
@@ -82,6 +83,22 @@ def test_default_engine_and_data_dir(engine, data_dir, monkeypatch):
     monkeypatch.setitem(sys.modules, "stemlab.engine", module)
     monkeypatch.delenv("STEMLAB_DATA", raising=False)
     monkeypatch.setenv("STEMLAB_HOME", str(data_dir))
-    with TestClient(create_app()) as client:
+    with local_client(create_app()) as client:
         assert client.get("/api/health").json()["backend"] == "stub"
     assert (data_dir / "data" / "jobs").is_dir()
+
+
+def test_web_ui_lookup_order(tmp_path, monkeypatch):
+    package = tmp_path / "repo" / "src" / "stemlab"
+    monkeypatch.setattr(web, "__file__", str(package / "server" / "web.py"))
+    monkeypatch.delenv("STEMLAB_WEB_DIST", raising=False)
+    monkeypatch.chdir(tmp_path)
+    root = tmp_path.resolve()
+    assert web.web_dist_dir() == root / "web" / "dist"
+    for folder in (root / "repo" / "web" / "dist", root / "repo" / "src" / "stemlab" / "webui"):
+        folder.mkdir(parents=True)
+        assert web.web_dist_dir() != folder  # index.html yokken atlanır
+        (folder / "index.html").write_text("x")
+        assert web.web_dist_dir() == folder
+    monkeypatch.setenv("STEMLAB_WEB_DIST", str(tmp_path / "baska"))
+    assert web.web_dist_dir() == root / "baska"

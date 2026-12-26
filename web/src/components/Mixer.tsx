@@ -5,8 +5,10 @@ import { MultitrackEngine, type EngineState } from "../audio/engine";
 import { childrenOf, dbToGain, mixLevels, rootsOf, stripOf, type StripState } from "../audio/mix";
 import { clock, khz } from "../lib/format";
 import { loadMix, saveMix } from "../lib/mix-storage";
+import { useStemSave } from "../lib/save";
 import { t } from "../strings";
 import { ExportDialog } from "./ExportDialog";
+import { SaveNotice } from "./SaveNotice";
 import { Fader } from "./Fader";
 import { Icon, Segmented } from "./ui";
 import { Waveform, scrubHandlers } from "./Waveform";
@@ -79,6 +81,7 @@ export function Mixer({ job, back }: { job: Job; back: ReactNode }) {
   const [master, setMaster] = useState(0);
   const [clipped, setClipped] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const saver = useStemSave(job);
   const peaks = usePeaks(job);
   const { ref: engine, state } = useEngine(job, duration);
 
@@ -157,7 +160,6 @@ export function Mixer({ job, back }: { job: Job; back: ReactNode }) {
 
   // ---- keyboard ----
   useEffect(() => {
-    if (exporting) return;
     // Space belongs to a control reached with the keyboard, but one that was merely clicked must
     // not swallow play / pause. (:focus-visible cannot tell: it turns on at the key press itself.)
     let clicked: Element | null = null;
@@ -165,7 +167,7 @@ export function Mixer({ job, back }: { job: Job; back: ReactNode }) {
     const onPointer = (e: PointerEvent) => void (clicked = (e.target as Element).closest("button, a, label, input"));
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Tab") clicked = null;
-      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.ctrlKey || e.metaKey || e.altKey || document.querySelector("dialog[open]")) return;
       const target = e.target as HTMLElement;
       const player = engine.current;
       if (!player) return;
@@ -196,7 +198,7 @@ export function Mixer({ job, back }: { job: Job; back: ReactNode }) {
       removeEventListener("keydown", onKey);
       removeEventListener("keyup", onKeyUp);
     };
-  }, [engine, exporting, waiting, originalReady]);
+  }, [engine, waiting, originalReady]);
 
   const meterRef = (id: string) => (el: HTMLElement | null) => {
     if (el) meters.current.set(id, el);
@@ -237,15 +239,16 @@ export function Mixer({ job, back }: { job: Job; back: ReactNode }) {
                 onChange={(v) => change(stem.name, { split: v === "split" })}
               />
             )}
-            <a
+            <button
+              type="button"
               className="icon-button"
-              href={api.stemDownloadUrl(job.id, stem.name)}
-              download
+              disabled={saver.busy}
+              onClick={() => void saver.save(stem)}
               aria-label={t.mixer.download(stem.label)}
               title={t.mixer.download(stem.label)}
             >
               <Icon name="download" />
-            </a>
+            </button>
           </div>
           {!stem.silent && (
             <div className="strip-controls">
@@ -356,6 +359,8 @@ export function Mixer({ job, back }: { job: Job; back: ReactNode }) {
         </div>
       </div>
 
+      <div className="dock">
+      {saver.state && <SaveNotice state={saver.state} onClose={saver.dismiss} />}
       <section className="transport" aria-label={t.transport.region}>
         <div className="transport-keys">
           <button type="button" className="icon-button" aria-label={t.transport.start} title={t.transport.start} onClick={() => engine.current?.seek(0)}>
@@ -402,6 +407,7 @@ export function Mixer({ job, back }: { job: Job; back: ReactNode }) {
           />
         </div>
       </section>
+      </div>
 
       {exporting && <ExportDialog job={job} levels={levels} onClose={() => setExporting(false)} />}
     </main>

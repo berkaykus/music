@@ -37,12 +37,11 @@ describe("fader", () => {
 describe("export", () => {
   const choice: ExportChoice = { layout: "separate", format: "wav", bitDepth: "32f", sampleRate: 96000, bitrate: 320 };
   it("replaces invalid combinations", () => {
-    expect(normalize({ ...choice, format: "flac" }, 2, 2).bitDepth).toBe("24");
-    expect(normalize({ ...choice, format: "mp3" }, 2, 2).sampleRate).toBeNull();
-    expect(normalize({ ...choice, layout: "multichannel", format: "flac" }, 5, 2).format).toBe("wav");
-    expect(normalize({ ...choice, layout: "multichannel", format: "flac" }, 4, 2).format).toBe("flac");
-    expect(normalize({ ...choice, layout: "multichannel", format: "flac" }, 8, 1).format).toBe("flac");
-    expect(normalize({ ...choice, layout: "multichannel", format: "aiff" }, 1, 2).format).toBe("wav");
+    expect(normalize({ ...choice, format: "flac" }, 2).bitDepth).toBe("24");
+    expect(normalize({ ...choice, format: "mp3" }, 2).sampleRate).toBeNull();
+    expect(normalize({ ...choice, layout: "multichannel", format: "flac" }, 5).format).toBe("wav");
+    expect(normalize({ ...choice, layout: "multichannel", format: "flac" }, 4).format).toBe("flac");
+    expect(normalize({ ...choice, layout: "multichannel", format: "aiff" }, 1).format).toBe("wav");
   });
   it("sends mixer levels only for a mixdown and leaves unheard stems out", () => {
     const levels = mixLevels(stems, { bass: { ...NEUTRAL, mute: true }, vocals: { ...NEUTRAL, level: -3 } });
