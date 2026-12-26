@@ -52,6 +52,10 @@ SetupLogging=yes
 Name: "turkish"; MessagesFile: "compiler:Languages\Turkish.isl"
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
+[Messages]
+; Inno Setup'ın Türkçe dil dosyasındaki yazım hatasının düzeltilmişi ("icin").
+turkish.SelectDirBrowseLabel=İlerlemek için Sonraki üzerine tıklayın. Farklı bir klasör seçmek için Göz at üzerine tıklayın.
+
 [CustomMessages]
 turkish.WebView2Status=Microsoft Edge WebView2 kuruluyor...
 english.WebView2Status=Installing Microsoft Edge WebView2...
