@@ -8,17 +8,21 @@
  * state (e.g. {"desktop":true,"gpu_pack":{"nvidia_detected":true}}); MOCK_DESKTOP=1 starts in desktop mode.
  * {"pick":"cancel"}, {"pick":404} or {"pick":500} sets the answer of the folder dialog.
  * {"install":"fail"} makes the next pack installation fail.
+ * {"pitch":"fail"} makes the next pitch change fail.
+ * MOCK_PITCH_SECONDS sets the time a pitch change takes.
  * MOCK_SECONDS sets the length of the generated song, MOCK_JOB_SECONDS the time a job takes.
  */
 import { randomBytes } from "node:crypto";
 import { createReadStream, statSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Connect, Plugin } from "vite";
-import type { ExportRequest, Job, JobOptions, Preset, Stem, System } from "../src/api/types";
+import type { ExportRequest, Job, JobOptions, PitchSettings, PitchState, Preset, Stem, System } from "../src/api/types";
 import { CHILDREN, MAIN, RATE, encode, preview, samples } from "./synth.ts";
 
 const SECONDS = Number(process.env.MOCK_SECONDS ?? 64);
 const JOB_SECONDS = Number(process.env.MOCK_JOB_SECONDS ?? 9);
+
+const PITCH_SECONDS = Number(process.env.MOCK_PITCH_SECONDS ?? 4);
 
 const LABELS: Record<string, [string, string]> = {
   vocals: ["Vokal", "#e879f9"],
@@ -251,6 +255,57 @@ function seed() {
   Object.assign(c, { status: "error", progress: 0.31, error: "Sunucu yeniden başlatıldı, iş yarıda kaldı.", finished_at: c.created_at });
 }
 
+interface PitchRun { applied: PitchSettings; requested: PitchSettings; started: number | null; error: string }
+const pitches = new Map<string, PitchRun>();
+let failPitch = false;
+
+const versionsOf = (job: Job, { semitones, preserve_voice }: PitchSettings) =>
+  Object.fromEntries(
+    job.stems
+      .filter((s) => !s.silent && semitones[s.name])
+      .map((s) => {
+        const cents = Math.round(semitones[s.name]! * 100);
+        const voice = s.name === "vocals" || s.parent === "vocals";
+        return [s.name, `${cents > 0 ? "p" : "m"}${Math.abs(cents)}${voice && preserve_voice ? "f" : ""}`];
+      }),
+  );
+
+/** State of the pitch change; a run that has taken its time is finished here. */
+function pitchOf(job: Job): { run: PitchRun; state: PitchState } {
+  const none = { semitones: {}, preserve_voice: true };
+  const run = pitches.get(job.id) ?? { applied: none, requested: none, started: null, error: "" };
+  pitches.set(job.id, run);
+  let progress = run.started === null ? 1 : (Date.now() - run.started) / 1000 / PITCH_SECONDS;
+  if (run.started !== null && failPitch && progress > 0.4) {
+    failPitch = false;
+    Object.assign(run, { started: null, error: "Ton değiştirilemedi (Bas): Ses dosyası yazılamadı." });
+  } else if (run.started !== null && progress >= 1) Object.assign(run, { started: null, applied: run.requested });
+  progress = Math.min(1, progress);
+  const rendering = run.started !== null;
+  return {
+    run,
+    state: {
+      state: rendering ? "rendering" : run.error ? "error" : "idle",
+      progress, message: rendering ? "Ton değiştiriliyor" : run.error,
+      applied: run.applied, requested: run.requested, versions: versionsOf(job, run.applied),
+    },
+  };
+}
+
+async function pitchApi(req: IncomingMessage, res: ServerResponse, job: Job, cancel: boolean) {
+  const { run, state } = pitchOf(job);
+  if (cancel) Object.assign(run, { requested: run.applied, started: null, error: "" });
+  else if (req.method === "PUT") {
+    const body = JSON.parse((await readBody(req)).toString()) as PitchSettings;
+    const wrong = Object.entries(body.semitones).find(([name, v]) => !job.stems.some((s) => s.name === name) || Math.abs(v) > 12);
+    if (wrong) return json(res, 422, { detail: `${LABELS[wrong[0]]?.[0] ?? wrong[0]}: ton değişikliği -12 ile +12 yarım ton arasında olmalı.` });
+    const next = versionsOf(job, body);
+    const work = Object.entries(next).some(([name, v]) => state.versions[name] !== v);
+    Object.assign(run, { requested: body, error: "", ...(work ? { started: Date.now() } : { applied: body, started: null }) });
+  } else return json(res, 200, state);
+  return json(res, 200, pitchOf(job).state);
+}
+
 const readBody = (req: IncomingMessage) =>
   new Promise<Buffer>((resolve, reject) => {
     const parts: Buffer[] = [];
@@ -295,9 +350,10 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
   const method = req.method ?? "GET";
   if (path === "/health") return json(res, 200, { status: "ok", version: "0.1.0", device: system.device, device_name: system.device_name, backend: "mock" });
   if (path === "/__mock") {
-    const { gpu_pack, disk, install: next, pick: answer, ...rest } = JSON.parse((await readBody(req)).toString());
+    const { gpu_pack, disk, install: next, pick: answer, pitch, ...rest } = JSON.parse((await readBody(req)).toString());
     pick = answer ?? "ok";
     failInstall = next === "fail";
+    failPitch = pitch === "fail";
     clearInterval(install);
     Object.assign(system, rest);
     Object.assign(system.disk, disk);
@@ -359,12 +415,16 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
     const points = Number(url.searchParams.get("points") ?? 1200);
     return json(res, 200, { points, peaks: peaksOf("source", points) });
   }
+  if (rest === "pitch" || rest === "pitch/cancel") return pitchApi(req, res, job, rest !== "pitch");
   const part = /^stems\/(\w+)\/(audio|peaks|download)$/.exec(rest);
   if (part) {
     const [, name, kind] = part as unknown as [string, string, string];
     if (!job.stems.some((s) => s.name === name)) return json(res, 404, { detail: "Kanal bulunamadı." });
     if (kind === "audio" && BROKEN.has(`${job.id}/${name}`)) return json(res, 404, { detail: "Önizleme yok." });
-    if (kind === "audio") return sendFile(req, res, preview(name, SECONDS));
+    const { state } = pitchOf(job);
+    const asked = url.searchParams.get("v") ?? state.versions[name] ?? "0";
+    if (asked !== "0" && asked !== state.versions[name]) return json(res, 404, { detail: "Kanalın istenen ton sürümü artık yok." });
+    if (kind === "audio") return sendFile(req, res, preview(name, SECONDS, asked === "0" ? 0 : state.applied.semitones[name]));
     if (kind === "peaks") {
       const points = Number(url.searchParams.get("points") ?? 1200);
       return json(res, 200, { points, peaks: peaksOf(name, points) });

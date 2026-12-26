@@ -9,8 +9,9 @@ import logging
 import mimetypes
 import shutil
 import zipfile
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from pathlib import Path
+from typing import TYPE_CHECKING
 from urllib.parse import quote
 
 from fastapi import HTTPException
@@ -22,6 +23,9 @@ from stemlab.types import Engine, ExportOptions, StemFile
 from .fsutil import Janitor
 from .schemas import STEM_LABELS, ExportRequest, Job, with_stem_labels
 from .storage import Storage, safe_base_name
+
+if TYPE_CHECKING:
+    from .pitching import ShiftedStem
 
 log = logging.getLogger("stemlab.server")
 
@@ -109,17 +113,18 @@ def select_stems(job: Job, request: ExportRequest) -> list[str]:
 
 
 def prepare_export(
-    storage: Storage, job: Job, request: ExportRequest
+    storage: Storage, job: Job, request: ExportRequest, shifted: Mapping[str, ShiftedStem]
 ) -> tuple[list[StemFile], ExportOptions]:
+    """``shifted``: tonu değiştirilmiş kanallar; bunlarda özgün dosyanın yerine geçer."""
     names = select_stems(job, request)
     by_name = {s.name: s for s in job.stems}
     files = [
         StemFile(
             name=n,
-            path=storage.stem_path(job.id, n),
+            path=shifted[n].path if n in shifted else storage.stem_path(job.id, n),
             parent=by_name[n].parent,
-            peak=by_name[n].peak,
-            rms_db=by_name[n].rms_db,
+            peak=shifted[n].peak if n in shifted else by_name[n].peak,
+            rms_db=shifted[n].rms_db if n in shifted else by_name[n].rms_db,
             silent=by_name[n].silent,
         )
         for n in names
@@ -174,9 +179,15 @@ def disk_is_full(exc: BaseException, folder: Path) -> bool:
         return False
 
 
-def run_export(engine: Engine, storage: Storage, job: Job, request: ExportRequest) -> FileResponse:
+def run_export(
+    engine: Engine,
+    storage: Storage,
+    job: Job,
+    request: ExportRequest,
+    shifted: Mapping[str, ShiftedStem],
+) -> FileResponse:
     """Engelleyici; iş parçacığı havuzunda çağrılır."""
-    files, options = prepare_export(storage, job, request)
+    files, options = prepare_export(storage, job, request, shifted)
     workdir = storage.new_tmp("export")
     try:
         out_dir = workdir / "out"

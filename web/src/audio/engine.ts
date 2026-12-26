@@ -40,6 +40,8 @@ export class MultitrackEngine {
   /** Left and right output. */
   masterMeters: AnalyserNode[] = [];
   private tracks = new Map<string, Track>();
+  /** The address each track should play; an older request that arrives later is dropped. */
+  private wanted = new Map<string, string>();
   private rate = 0;
   private masterLevel = 1;
   /** Context frame at which song sample 0 would have played. */
@@ -68,25 +70,85 @@ export class MultitrackEngine {
   async load(id: string, url: string): Promise<void> {
     const track: Track = { id, source: null, gain: 0, node: null, meter: null, chunks: new Map() };
     this.tracks.set(id, track);
+    this.wanted.set(id, url);
     this.update({ tracks: { ...this.state.tracks, [id]: "loading" } });
     let result: TrackState = "ready";
     try {
-      const source = await openSource(url, this.abort.signal);
-      this.rate ||= source.sampleRate;
-      if (source.sampleRate !== this.rate) throw new Error(`sample rate ${source.sampleRate} ≠ ${this.rate}`);
+      const source = await this.open(url);
+      if (this.wanted.get(id) !== url) return;
       track.source = source;
       if (this.ctx) this.connect(track);
     } catch (error) {
-      if (this.abort.signal.aborted) return;
+      if (this.abort.signal.aborted || this.wanted.get(id) !== url) return;
       console.warn(`preview "${id}" could not be loaded`, error);
       result = "failed";
     }
     this.update({ tracks: { ...this.state.tracks, [id]: result } });
   }
 
-  private connect(track: Track) {
+  private async open(url: string): Promise<SampleSource> {
+    const source = await openSource(url, this.abort.signal);
+    this.rate ||= source.sampleRate;
+    if (source.sampleRate !== this.rate) throw new Error(`sample rate ${source.sampleRate} ≠ ${this.rate}`);
+    return source;
+  }
+
+  /**
+   * Gives tracks new audio of the same length. The old audio plays until every new file is here and
+   * decoded around the playhead; then all of them change at once. Position and levels stay.
+   */
+  async swap(urls: Record<string, string>): Promise<void> {
+    for (const [id, url] of Object.entries(urls)) this.wanted.set(id, url);
+    const loaded = await Promise.all(
+      Object.entries(urls).map(async ([id, url]) => {
+        try {
+          const source = await this.open(url);
+          const next: Track = { id, source, gain: 0, node: null, meter: null, chunks: new Map() };
+          const now = this.state.playing ? Math.floor((this.position * this.rate) / this.chunk) : -1;
+          const buffers = now < 0 ? [] : await Promise.all([now, now + 1].map(async (n) => [n, await this.decode(next, n)] as const));
+          return { id, url, source, buffers };
+        } catch (error) {
+          if (!this.abort.signal.aborted) console.warn(`preview "${id}" could not be loaded`, error);
+          return { id, url, source: null, buffers: [] };
+        }
+      }),
+    );
+    if (this.abort.signal.aborted) return;
+    const states = { ...this.state.tracks };
+    for (const { id, url, source, buffers } of loaded) {
+      const track = this.tracks.get(id);
+      if (!track || this.wanted.get(id) !== url) continue;
+      states[id] = source ? "ready" : "failed";
+      this.retire(track);
+      track.source = source;
+      if (!source || !this.ctx) continue;
+      this.connect(track, true);
+      const current = this.state.playing ? Math.floor((this.position * this.rate) / this.chunk) : Infinity;
+      for (const [n, buffer] of buffers) if (buffer && n >= current) this.schedule(track, n, buffer);
+    }
+    this.update({ tracks: states });
+  }
+
+  /** Fades a track's current audio out and forgets it. */
+  private retire(track: Track) {
+    const { node, meter } = track;
+    if (node) {
+      const now = this.ctx!.currentTime;
+      node.gain.setTargetAtTime(0, now, RAMP);
+      for (const chunk of track.chunks.values()) chunk?.stop(now + 8 * RAMP);
+      setTimeout(() => {
+        node.disconnect();
+        meter?.disconnect();
+      }, 250);
+    }
+    track.node = track.meter = null;
+    track.chunks = new Map();
+  }
+
+  private connect(track: Track, fadeIn = false) {
     const ctx = this.ctx!;
-    track.node = new GainNode(ctx, { gain: track.gain });
+    track.node = new GainNode(ctx, { gain: fadeIn ? 0 : track.gain });
+    if (fadeIn) track.node.gain.setTargetAtTime(track.gain, ctx.currentTime, RAMP);
     track.meter = new AnalyserNode(ctx, { fftSize: 1024 });
     track.node.connect(track.meter);
     track.node.connect(this.transport!);
@@ -240,8 +302,9 @@ export class MultitrackEngine {
       for (let n = current; n <= last && n * this.chunk < track.source.length; n++) {
         if (track.chunks.has(n)) continue;
         track.chunks.set(n, null);
+        const { chunks } = track; // replaced when the track gets other audio
         this.decode(track, n).then(
-          (buffer) => run === this.run && buffer && this.schedule(track, n, buffer),
+          (buffer) => run === this.run && chunks === track.chunks && buffer && this.schedule(track, n, buffer),
           (error) => console.warn(`chunk ${n} of "${track.id}" could not be decoded`, error),
         );
       }

@@ -175,6 +175,30 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--ink); width: 1
 .warnings { padding: 0 var(--gutter) 14px; color: var(--dim); }
 .warnings summary { cursor: pointer; color: var(--ink); }
 
+.pitch-panel { display: grid; gap: 10px; padding: 12px var(--gutter) 14px; border-top: 1px solid var(--line); background: var(--panel); }
+.pitch-open { max-width: min(20rem, 46vw); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pitch-form { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 28px; }
+.pitch-field { display: flex; align-items: center; gap: 9px; white-space: nowrap; }
+.pitch-checks { display: flex; flex-wrap: wrap; gap: 8px 22px; }
+.pitch-checks .check { align-items: center; }
+.pitch-checks .check input { margin: 0; }
+.pitch-actions { display: flex; gap: 10px; margin-left: auto; }
+.pitch-state { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 22px; min-height: 32px; }
+.pitch-progress { flex: 0 1 460px; display: grid; gap: 5px; color: var(--dim); }
+.stepper { display: inline-flex; border: 1px solid var(--edge); border-radius: 4px; background: var(--bg); overflow: hidden; }
+.stepper button { width: 30px; height: 30px; padding: 0; border: 0; background: none; font-size: 1.07rem; font-weight: 600; cursor: pointer; }
+.stepper button:hover:not(:disabled) { background: var(--raised); }
+.stepper button:disabled { opacity: 0.35; cursor: default; }
+.stepper input { width: 46px; padding: 0; border: 0; border-inline: 1px solid var(--line); background: none; text-align: center; appearance: textfield; }
+.stepper input::-webkit-inner-spin-button { appearance: none; margin: 0; }
+.stepper :focus-visible { outline-offset: -2px; }
+.stem-pitch { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 26px; color: var(--dim); font-size: 0.93rem; white-space: nowrap; }
+.stem-pitch[data-own] { color: var(--ink); font-weight: 600; }
+.stem-pitch .link { font-weight: 400; }
+.stem-pitch .stepper button { width: 26px; height: 24px; }
+.stem-pitch .stepper input { width: 42px; }
+.pitch-badge { flex: none; padding: 0 6px; border-radius: 3px; background: var(--raised); font-size: 0.87rem; font-weight: 600; line-height: 1.5; }
+
 .desk { --pos: 0; flex: 1; padding-bottom: 24px; }
 .ruler-row, .track { display: grid; grid-template-columns: var(--strip) minmax(0, 1fr); }
 .ruler-row { position: sticky; top: 0; z-index: 3; background: var(--bg); border-block: 1px solid var(--line); }
@@ -268,6 +292,9 @@ dialog.export { width: min(100% - 24px, 820px); padding-bottom: 0; }
 .export-stems [data-off] { opacity: 0.6; }
 .export-stems :not(:has(input)) > .check { cursor: default; }
 .swatch { flex: none; width: 4px; height: 18px; border-radius: 1px; }
+.export-pitch { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px 24px; padding: 11px 14px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); }
+.export-pitch-value { font-weight: 600; }
+.export-pitch .hint { flex-basis: 100%; }
 .export-format { display: grid; gap: 16px; align-content: start; }
 .export-format .hint { margin-top: -6px; }
 .segmented .field-label { margin-bottom: 8px; }
@@ -332,6 +359,9 @@ dialog.settings { width: min(100% - 24px, 680px); padding-bottom: 0; }
   .mixer-head { padding-block: 12px; }
   .mixer-actions { width: 100%; margin: 4px 0 0; }
   .mixer-actions .button { flex: 1; }
+  .pitch-actions { width: 100%; }
+  .pitch-actions .button { flex: 1; }
+  .stepper button { width: 42px; height: 38px; }
   .ruler-row, .track { grid-template-columns: minmax(0, 1fr); }
   .ruler-note:empty { display: none; }
   .ruler, .lane { margin-inline: var(--gutter); }

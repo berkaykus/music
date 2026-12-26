@@ -11,7 +11,7 @@ import re
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import TypeVar
 
@@ -21,6 +21,7 @@ from stemlab.types import DesktopBridge, Engine
 
 from . import fsutil
 from .exports import disk_is_full, os_errors, prepare_export, write_export
+from .pitching import ShiftedStem
 from .schemas import STEM_LABELS, FolderExportOut, FolderExportRequest, Job
 from .storage import Storage
 
@@ -220,12 +221,17 @@ def _remove_stale_workdirs(folder: Path, storage: Storage) -> None:
 
 
 def export_to_folder(
-    engine: Engine, storage: Storage, job: Job, folder: Path, request: FolderExportRequest
+    engine: Engine,
+    storage: Storage,
+    job: Job,
+    folder: Path,
+    request: FolderExportRequest,
+    shifted: Mapping[str, ShiftedStem],
 ) -> FolderExportOut:
     """Engelleyici. Dosyalar hedefin içindeki geçici klasörde yazılır, bitince taşınır."""
     if not folder.is_dir():
         raise HTTPException(404, f"Klasör bulunamadı: {folder}")
-    files, options = prepare_export(storage, job, request)
+    files, options = prepare_export(storage, job, request, shifted)
     _remove_stale_workdirs(folder, storage)
     workdir = folder / f".stemlab-{uuid.uuid4().hex[:8]}.tmp"
     placed: list[Path] = []

@@ -1,4 +1,4 @@
-import type { ExportRequest, FolderExport, FolderName, Health, Job, JobOptions, Preset, System } from "./types";
+import type { ExportRequest, FolderExport, FolderName, Health, Job, JobOptions, PitchSettings, PitchState, Preset, System } from "./types";
 
 const BASE = "/api";
 
@@ -34,6 +34,8 @@ const post = (path: string, body?: unknown, signal?: AbortSignal) =>
     ...(body === undefined ? {} : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
     signal,
   });
+const putJson = (path: string, body: unknown) =>
+  request(path, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 const postForSystem = async (path: string) => (await post(path)).json() as Promise<System>;
 
 export interface Download {
@@ -43,6 +45,8 @@ export interface Download {
 }
 
 const jobPath = (id: string) => `/jobs/${encodeURIComponent(id)}`;
+/** The version of an unchanged stem. It is always sent, so an address never stands for two sounds. */
+export const ORIGINAL_PITCH = "0";
 const stemPath = (id: string, stem: string) => `${jobPath(id)}/stems/${encodeURIComponent(stem)}`;
 
 export const api = {
@@ -60,13 +64,17 @@ export const api = {
   job: (id: string) => get<Job>(jobPath(id)),
   cancel: async (id: string) => (await post(`${jobPath(id)}/cancel`)).json() as Promise<Job>,
   remove: async (id: string) => void (await request(jobPath(id), { method: "DELETE" })),
-  peaks: async (id: string, stem: string, points: number) =>
-    (await get<{ peaks: number[] }>(`${stemPath(id, stem)}/peaks?points=${points}`)).peaks,
+  pitch: (id: string) => get<PitchState>(`${jobPath(id)}/pitch`),
+  setPitch: async (id: string, settings: PitchSettings) =>
+    (await putJson(`${jobPath(id)}/pitch`, settings)).json() as Promise<PitchState>,
+  cancelPitch: async (id: string) => (await post(`${jobPath(id)}/pitch/cancel`)).json() as Promise<PitchState>,
+  peaks: async (id: string, stem: string, points: number, version = ORIGINAL_PITCH) =>
+    (await get<{ peaks: number[] }>(`${stemPath(id, stem)}/peaks?points=${points}&v=${version}`)).peaks,
   sourcePeaks: async (id: string, points: number) =>
     (await get<{ peaks: number[] }>(`${jobPath(id)}/source/peaks?points=${points}`)).peaks,
   eventsUrl: (id: string) => `${BASE}${jobPath(id)}/events`,
   sourceAudioUrl: (id: string) => `${BASE}${jobPath(id)}/source/audio`,
-  stemAudioUrl: (id: string, stem: string) => `${BASE}${stemPath(id, stem)}/audio`,
+  stemAudioUrl: (id: string, stem: string, version = ORIGINAL_PITCH) => `${BASE}${stemPath(id, stem)}/audio?v=${version}`,
   downloadStem: async (id: string, stem: string): Promise<Download> => {
     const res = await request(`${stemPath(id, stem)}/download?format=wav&bit_depth=24`);
     return { ...describe(res), blob: await res.blob() };

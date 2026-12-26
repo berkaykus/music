@@ -173,15 +173,17 @@ export function encode(pcm: Float32Array, args: string[]): Buffer {
   return res.stdout;
 }
 
-/** 192 kb/s stereo MP3 preview, cached under the OS temp folder. */
-export function preview(name: string, seconds: number): string {
+/** 192 kb/s stereo MP3 preview, cached under the OS temp folder. `semitones` shifts the pitch, not the length. */
+export function preview(name: string, seconds: number, semitones = 0): string {
   const dir = join(tmpdir(), "stemlab-mock");
   mkdirSync(dir, { recursive: true });
   const version = createHash("sha1").update(readFileSync(import.meta.filename)).digest("hex").slice(0, 8);
-  const file = join(dir, `${version}-${name}-${seconds}.mp3`);
+  const file = join(dir, `${version}-${name}-${seconds}${semitones ? `-${semitones}` : ""}.mp3`);
   if (!existsSync(file)) {
     const pcm = samples(name, seconds);
-    encode(pcm, ["-ac", "2", "-b:a", "192k", "-f", "mp3", "-y", `${file}.part`]);
+    const speed = 2 ** (semitones / 12);
+    const shift = ["-af", `asetrate=${Math.round(RATE * speed)},aresample=${RATE},atempo=${1 / speed},apad=whole_len=${pcm.length},atrim=end_sample=${pcm.length}`];
+    encode(pcm, [...(semitones ? shift : []), "-ac", "2", "-b:a", "192k", "-f", "mp3", "-y", `${file}.part`]);
     renameSync(`${file}.part`, file);
   }
   return file;

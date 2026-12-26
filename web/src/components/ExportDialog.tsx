@@ -29,7 +29,17 @@ type Phase = { kind: "idle" } | { kind: "busy"; since: number; received: number 
   | { kind: "done"; name: string; warnings: string[] }
   | { kind: "written"; result: FolderExport };
 
-export function ExportDialog({ job, levels, onClose }: { job: Job; levels: Record<string, number>; onClose: () => void }) {
+interface Props {
+  job: Job;
+  levels: Record<string, number>;
+  /** The pitch change now in use, as one line; empty when there is none. */
+  pitch: string;
+  /** A pitch change is set but not in the audio yet. */
+  pitchPending: boolean;
+  onClose: () => void;
+}
+
+export function ExportDialog({ job, levels, pitch, pitchPending, onClose }: Props) {
   const rows = treeRows(job.stems);
   const stems = rows.map((r) => r.stem); // every part right after its stem, in the list and in the request
   const desktop = useSystem()?.desktop ?? false;
@@ -37,6 +47,7 @@ export function ExportDialog({ job, levels, onClose }: { job: Job; levels: Recor
   const main = rootsOf(stems).filter((s) => !s.silent).map((s) => s.name);
   const [picked, setPicked] = useState<string[]>(main);
   const [raw, setRaw] = useState<ExportChoice>({ layout: "separate", format: "wav", bitDepth: "24", sampleRate: null, bitrate: 320 });
+  const [withPitch, setWithPitch] = useState(true);
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
   const [error, setError] = useState<string | null>(null);
   const abort = useRef<AbortController | null>(null);
@@ -100,7 +111,7 @@ export function ExportDialog({ job, levels, onClose }: { job: Job; levels: Recor
     setError(null);
     setPhase({ kind: "busy", since: Date.now(), received: null });
     try {
-      const result = await exportToFolder(job.id, buildRequest(choice, selected, levels), target);
+      const result = await exportToFolder(job.id, buildRequest(choice, selected, levels, withPitch), target);
       setPhase({ kind: "written", result });
     } catch (e) {
       setPhase({ kind: "idle" });
@@ -114,7 +125,7 @@ export function ExportDialog({ job, levels, onClose }: { job: Job; levels: Recor
     setPhase({ kind: "busy", since: Date.now(), received: null });
     abort.current = new AbortController();
     try {
-      const body = buildRequest(choice, selected, levels);
+      const body = buildRequest(choice, selected, levels, withPitch);
       const { blob, filename, warnings } = await api.exportJob(
         job.id,
         body,
@@ -183,6 +194,28 @@ export function ExportDialog({ job, levels, onClose }: { job: Job; levels: Recor
               })}
             </ul>
           </fieldset>
+
+          {(pitch || pitchPending) && (
+            <div className="export-pitch">
+              {pitch && (
+                <>
+                  <span className="export-pitch-value">{t.export.pitch(withPitch ? pitch : t.pitch.none)}</span>
+                  <label className="check">
+                    <input
+                      type="checkbox"
+                      checked={withPitch}
+                      onChange={(e) => {
+                        setWithPitch(e.target.checked);
+                        setPhase({ kind: "idle" });
+                      }}
+                    />
+                    <span>{t.export.withPitch}</span>
+                  </label>
+                </>
+              )}
+              {pitchPending && <p className="hint">{t.export.pitchPending}</p>}
+            </div>
+          )}
 
           <div className="export-format">
             <Segmented

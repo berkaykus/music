@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { api } from "../api/client";
-import type { Job, Stem } from "../api/types";
+import { ORIGINAL_PITCH, api } from "../api/client";
+import type { Job, PitchState, Stem } from "../api/types";
 import { MultitrackEngine, type EngineState } from "../audio/engine";
 import { childrenOf, dbToGain, mixLevels, rootsOf, stripOf, treeRows, type StripState, type TreeRow } from "../audio/mix";
 import { clock, khz } from "../lib/format";
 import { loadMix, saveMix } from "../lib/mix-storage";
+import { describePitch, pitchText } from "../lib/pitch";
 import { useStemSave } from "../lib/save";
 import { t } from "../strings";
 import { ExportDialog } from "./ExportDialog";
+import { PitchPanel, StemPitch, usePitch } from "./Pitch";
 import { SaveNotice } from "./SaveNotice";
 import { Fader } from "./Fader";
 import { Icon, Segmented } from "./ui";
@@ -18,29 +20,48 @@ const SOURCE = "@source";
 const METER_FLOOR = -48;
 const IDLE: EngineState = { playing: false, starting: false, tracks: {} };
 
+/** Stem → version of its audio; null while the server has not told yet. */
+type Versions = PitchState["versions"] | null;
+
 /** Peaks per stem and of the original; null = still loading, empty = failed. */
-function usePeaks(job: Job) {
+function usePeaks(job: Job, versions: Versions) {
   const [peaks, setPeaks] = useState<Record<string, number[]>>({});
+  const asked = useRef<Record<string, string>>({});
   useEffect(() => {
     let closed = false;
-    const load = (name: string, request: Promise<number[]>) =>
-      request
-        .catch(() => [])
-        .then((p) => {
-          if (!closed) setPeaks((all) => ({ ...all, [name]: p }));
-        });
-    void load(SOURCE, api.sourcePeaks(job.id, PEAK_POINTS));
-    for (const stem of job.stems)
-      if (!stem.silent) void load(stem.name, api.peaks(job.id, stem.name, PEAK_POINTS));
+    asked.current = {};
+    api.sourcePeaks(job.id, PEAK_POINTS).catch(() => []).then((p) => {
+      if (!closed) setPeaks((all) => ({ ...all, [SOURCE]: p }));
+    });
     return () => void (closed = true);
-  }, [job.id, job.stems]);
+  }, [job.id]);
+  useEffect(() => {
+    if (!versions) return;
+    for (const { name, silent } of job.stems) {
+      const version = versions[name] ?? ORIGINAL_PITCH;
+      if (silent || asked.current[name] === version) continue;
+      const answers = asked.current;
+      answers[name] = version;
+      api.peaks(job.id, name, PEAK_POINTS, version).catch(() => []).then((p) => {
+        // The old drawing stays until the new one is here.
+        if (asked.current === answers && answers[name] === version) setPeaks((all) => ({ ...all, [name]: p }));
+      });
+    }
+  }, [job.id, job.stems, versions]);
   return peaks;
 }
 
-function useEngine(job: Job, duration: number) {
+function useEngine(job: Job, duration: number, versions: Versions) {
   const ref = useRef<MultitrackEngine | null>(null);
   const [state, setState] = useState(IDLE);
+  const playing = useRef<Record<string, string>>({});
+  const known = versions !== null;
+  const newest = useRef(versions);
+  newest.current = versions;
   useEffect(() => {
+    if (!known) return;
+    const first = { ...newest.current };
+    playing.current = first;
     const engine = new MultitrackEngine(duration);
     ref.current = engine;
     if (import.meta.env.MODE === "mock") Object.assign(window, { stemlabEngine: engine });
@@ -48,7 +69,7 @@ function useEngine(job: Job, duration: number) {
     // Main stems first: playback can start without the parts and the original.
     const audible = job.stems.filter((s) => !s.silent);
     const main = rootsOf(audible);
-    const load = (s: Stem) => engine.load(s.name, api.stemAudioUrl(job.id, s.name));
+    const load = (s: Stem) => engine.load(s.name, api.stemAudioUrl(job.id, s.name, first[s.name]));
     void Promise.all(main.map(load)).then(() =>
       Promise.all([
         engine.load(SOURCE, api.sourceAudioUrl(job.id)),
@@ -61,7 +82,17 @@ function useEngine(job: Job, duration: number) {
       ref.current = null;
       setState(IDLE);
     };
-  }, [job.id, job.stems, duration]);
+  }, [job.id, job.stems, duration, known]);
+
+  // Another pitch: only the stems whose audio changed are fetched, all others keep running.
+  useEffect(() => {
+    if (!versions) return;
+    const old = playing.current;
+    const changed = job.stems.filter((s) => !s.silent && old[s.name] !== versions[s.name]);
+    playing.current = { ...versions };
+    if (changed.length)
+      void ref.current?.swap(Object.fromEntries(changed.map((s) => [s.name, api.stemAudioUrl(job.id, s.name, versions[s.name])])));
+  }, [job.id, job.stems, versions]);
   return { ref, state };
 }
 
@@ -82,8 +113,17 @@ export function Mixer({ job, back }: { job: Job; back: ReactNode }) {
   const [clipped, setClipped] = useState(false);
   const [exporting, setExporting] = useState(false);
   const saver = useStemSave(job);
-  const peaks = usePeaks(job);
-  const { ref: engine, state } = useEngine(job, duration);
+  const pitch = usePitch(job);
+  // The poll brings a new object every time; the audio only follows real changes.
+  const versionKey = pitch.state && JSON.stringify(pitch.state.versions);
+  const versions = useMemo<Versions>(() => (versionKey === null ? null : (JSON.parse(versionKey) as Record<string, string>)), [versionKey]);
+  const [pitchOpen, setPitchOpen] = useState<boolean | null>(null);
+  const pitchNow = pitch.state ? describePitch(stems, pitch.state.applied) : "";
+  // Open at first when there is something to show; from then on only the button decides.
+  if (pitchOpen === null && pitch.state) setPitchOpen(!!pitchNow || pitch.state.state !== "idle");
+  const showPitch = pitch.available && !!pitch.state && !!pitchOpen;
+  const peaks = usePeaks(job, versions);
+  const { ref: engine, state } = useEngine(job, duration, versions);
 
   const levels = useMemo(() => mixLevels(stems, mix), [stems, mix]);
   useEffect(() => saveMix(job.id, mix), [job.id, mix]);
@@ -214,6 +254,7 @@ export function Mixer({ job, back }: { job: Job; back: ReactNode }) {
     const heard = isHeard(stem);
     const failed = state.tracks[stem.name] === "failed";
     const wave = peaks[stem.name];
+    const shifted = stem.silent ? 0 : pitch.state?.applied.semitones[stem.name];
     return (
       <div
         key={stem.name}
@@ -229,6 +270,11 @@ export function Mixer({ job, back }: { job: Job; back: ReactNode }) {
         <div className="strip">
           <div className="strip-head">
             <strong title={stem.label}>{stem.label}</strong>
+            {!!shifted && (
+              <span className="pitch-badge num" title={t.pitch.badge(pitchText(shifted))} aria-label={t.pitch.badge(pitchText(shifted))} role="img">
+                {pitchText(shifted)}
+              </span>
+            )}
             {children.length > 0 && (
               <Segmented
                 legend={t.mixer.splitOf(stem.label)}
@@ -278,6 +324,7 @@ export function Mixer({ job, back }: { job: Job; back: ReactNode }) {
               <i className="meter" data-off={split || undefined} ref={meterRef(stem.name)} aria-hidden="true" />
             </div>
           )}
+          {showPitch && !stem.silent && <StemPitch stem={stem} stems={stems} pitch={pitch} />}
         </div>
         <div className="lane">
           <Waveform peaks={wave?.length ? wave : null} onScrub={onScrub} />
@@ -305,6 +352,11 @@ export function Mixer({ job, back }: { job: Job; back: ReactNode }) {
           </p>
         )}
         <div className="mixer-actions">
+          {pitch.available && pitch.state && (
+            <button type="button" className="button pitch-open" title={pitchNow || undefined} aria-expanded={showPitch} onClick={() => setPitchOpen(!showPitch)}>
+              {t.pitch.open(pitchNow)}
+            </button>
+          )}
           <button type="button" className="button" onClick={() => setMix((all) => Object.fromEntries(
             Object.entries(all).map(([name, s]) => [name, { level: 0, mute: false, solo: false, split: s.split }]),
           ))}>
@@ -319,6 +371,8 @@ export function Mixer({ job, back }: { job: Job; back: ReactNode }) {
           <ul>{job.result.warnings.map((w) => <li key={w}>{w}</li>)}</ul>
         </details>
       )}
+
+      {showPitch && <PitchPanel job={job} pitch={pitch} />}
 
       <div className="desk" ref={desk}>
         <div className="ruler-row">
@@ -408,7 +462,7 @@ export function Mixer({ job, back }: { job: Job; back: ReactNode }) {
       </section>
       </div>
 
-      {exporting && <ExportDialog job={job} levels={levels} onClose={() => setExporting(false)} />}
+      {exporting && <ExportDialog job={job} levels={levels} pitch={pitchNow} pitchPending={pitch.changed || pitch.rendering} onClose={() => setExporting(false)} />}
     </main>
   );
 }

@@ -62,14 +62,14 @@ def test_previews_are_aligned_even_if_source_length_differs(tmp_path):
 
 
 def test_preview_failure_keeps_stems(client, monkeypatch):
-    real = previews._encode
+    real = previews.encode_preview
 
     def flaky(src, dst, *args):
         if dst.stem == "bass":
             raise RuntimeError("bozuk")
         real(src, dst, *args)
 
-    monkeypatch.setattr(previews, "_encode", flaky)
+    monkeypatch.setattr(previews, "encode_preview", flaky)
     job = done_job(client)
     assert job["result"]["warnings"] == ["Bas için dinleme önizlemesi hazırlanamadı."]
     assert client.get(f"/api/jobs/{job['id']}/stems/bass/audio").status_code == 404

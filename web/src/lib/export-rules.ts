@@ -62,7 +62,7 @@ export function withoutDoubles(stems: Stem[], selected: string[], layout: Export
 }
 
 /** `levels` are the mixer's effective levels in dB; only a mixdown uses them. */
-export function buildRequest(choice: ExportChoice, selected: string[], levels: Record<string, number>): ExportRequest {
+export function buildRequest(choice: ExportChoice, selected: string[], levels: Record<string, number>, pitch = true): ExportRequest {
   const mixdown = choice.layout === "mixdown";
   const stems = mixdown ? Object.keys(levels).filter((name) => levels[name] !== -Infinity) : selected;
   return {
@@ -70,6 +70,7 @@ export function buildRequest(choice: ExportChoice, selected: string[], levels: R
     layout: choice.layout,
     format: choice.format,
     sample_rate: choice.sampleRate,
+    ...(pitch ? {} : { pitch: false }),
     ...(isLossy(choice.format) ? { bitrate_kbps: choice.bitrate } : { bit_depth: choice.bitDepth }),
     ...(mixdown ? { gains_db: Object.fromEntries(stems.map((name) => [name, levels[name]!])) } : {}),
   };

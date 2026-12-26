@@ -91,6 +91,28 @@ export interface ExportRequest {
   bitrate_kbps?: number;
   layout: ExportLayout;
   gains_db?: Record<string, number>;
+  /** false: without the pitch change. */
+  pitch?: boolean;
+}
+
+export interface PitchSettings {
+  /** Stem name → semitones; a stem that is absent keeps its pitch. */
+  semitones: Record<string, number>;
+  /** Keeps the voice colour of the vocal stems. */
+  preserve_voice: boolean;
+}
+
+/** `GET /api/jobs/{id}/pitch` */
+export interface PitchState {
+  state: "idle" | "rendering" | "error";
+  progress: number;
+  message: string;
+  /** What is played and exported now. */
+  applied: PitchSettings;
+  /** The last request; differs from `applied` while it is rendered or after it failed. */
+  requested: PitchSettings;
+  /** Stems whose audio is changed → version to put in their URLs. */
+  versions: Record<string, string>;
 }
 
 /** `GET /api/system` */

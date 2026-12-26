@@ -29,6 +29,7 @@ from .exports import run_export
 from .folders import DesktopFolders, export_to_folder
 from .guard import LocalRequestGuard, NoFraming
 from .jobs import JobEntry, JobManager, MissingFileError
+from .pitching import ORIGINAL, PitchManager
 from .previews import SOURCE_PREVIEW
 from .schemas import (
     BitDepthIn,
@@ -41,6 +42,8 @@ from .schemas import (
     OpenFolderRequest,
     PeaksOut,
     PickedFolderOut,
+    PitchOut,
+    PitchSettings,
     PresetOut,
 )
 from .storage import Storage
@@ -102,6 +105,8 @@ Entry = Annotated[JobEntry, Depends(_get_entry)]
 DoneJob = Annotated[Job, Depends(_get_done_job)]
 StemName = Annotated[str, Depends(_get_stem)]
 Points = Annotated[int, Query(ge=1, le=20000)]
+# Ton sürümü (GET .../pitch yanıtındaki "versions"); verilmezse kanalın geçerli sesi.
+Version = Annotated[str | None, Query(max_length=8)]
 
 
 def create_app(
@@ -121,6 +126,7 @@ def create_app(
         engine = get_engine()
     storage = Storage(Path(data_dir) if data_dir else paths.data_dir())
     manager = JobManager(engine, storage)
+    pitch = PitchManager(engine, storage, separating=manager.is_busy)
     gpu_task = GpuPackTask()
     # torch yüklenince paketin durumu (etkin mi) değişmiş olabilir.
     device = DeviceProbe(engine, on_ready=gpu_task.status.invalidate)
@@ -136,6 +142,7 @@ def create_app(
             yield
         finally:
             await run_in_threadpool(gpu_task.stop)
+            await run_in_threadpool(pitch.stop)
             await run_in_threadpool(manager.stop)
 
     app = FastAPI(
@@ -151,7 +158,7 @@ def create_app(
     def is_busy() -> bool:
         """Pencere kapatılırken sorulur; süreç içinden, herhangi bir iş parçacığından."""
         exporting = folders is not None and folders.is_exporting()
-        return exporting or manager.is_busy() or gpu_task.is_busy()
+        return exporting or manager.is_busy() or pitch.is_busy() or gpu_task.is_busy()
 
     app.state.is_busy = is_busy
     dev = os.environ.get("STEMLAB_DEV_CORS") == "1"
@@ -173,13 +180,16 @@ def create_app(
     app.add_middleware(NoFraming)
     _add_error_handlers(app)
 
-    def preview(job: Job, name: str) -> FileResponse:
-        path = storage.preview_path(job.id, name)
+    def preview(job: Job, name: str, version: str = ORIGINAL, fixed: bool = True) -> FileResponse:
+        """``fixed``: adres hep aynı sesi verir, tarayıcı saklayabilir."""
+        if version == ORIGINAL:
+            path = storage.preview_path(job.id, name)
+        else:
+            path = pitch.preview_path(job.id, name, version)
         if not path.is_file():
             raise HTTPException(404, "Dinleme önizlemesi bulunamadı.")
-        return FileResponse(
-            path, media_type="audio/mpeg", headers={"Cache-Control": "private, max-age=3600"}
-        )
+        cache = "private, max-age=3600" if fixed else "no-store"
+        return FileResponse(path, media_type="audio/mpeg", headers={"Cache-Control": cache})
 
     def ensure_not_deleted(job: Job) -> None:
         if manager.get(job.id) is None:  # aktarım sürerken iş silindi
@@ -187,7 +197,8 @@ def create_app(
 
     def export_files(job: Job, body: ExportRequest) -> FileResponse:
         try:
-            return run_export(engine, storage, job, body)
+            with pitch.reading(job, body.pitch) as shifted:
+                return run_export(engine, storage, job, body, shifted)
         except HTTPException:
             ensure_not_deleted(job)
             raise
@@ -234,6 +245,7 @@ def create_app(
 
     @app.delete("/api/jobs/{job_id}", status_code=204)
     def delete_job(entry: Entry) -> Response:
+        pitch.forget(entry.id)
         if not manager.delete(entry, DELETE_WAIT_SECONDS):
             raise HTTPException(404, "İş bulunamadı.")
         return Response(status_code=204)
@@ -263,16 +275,24 @@ def create_app(
         return preview(job, SOURCE_PREVIEW)
 
     @app.get("/api/jobs/{job_id}/stems/{name}/audio")
-    def stem_audio(job: DoneJob, name: StemName) -> FileResponse:
-        return preview(job, name)
+    def stem_audio(job: DoneJob, name: StemName, v: Version = None) -> FileResponse:
+        version = pitch.resolve(job, name, v)
+        return preview(job, name, version, fixed=v is not None or version == ORIGINAL)
 
     @app.get("/api/jobs/{job_id}/source/peaks")
     def source_peaks(entry: Entry, _: DoneJob, points: Points = 1200) -> PeaksOut:
         return PeaksOut(points=points, peaks=manager.peaks(entry, SOURCE_PREVIEW, points))
 
     @app.get("/api/jobs/{job_id}/stems/{name}/peaks")
-    def stem_peaks(entry: Entry, name: StemName, points: Points = 1200) -> PeaksOut:
-        return PeaksOut(points=points, peaks=manager.peaks(entry, name, points))
+    def stem_peaks(
+        entry: Entry, job: DoneJob, name: StemName, points: Points = 1200, v: Version = None
+    ) -> PeaksOut:
+        version = pitch.resolve(job, name, v)
+        if version == ORIGINAL:
+            peaks = manager.peaks(entry, name, points)
+        else:
+            peaks = pitch.peaks(job.id, name, version, points)
+        return PeaksOut(points=points, peaks=peaks)
 
     @app.get("/api/jobs/{job_id}/stems/{name}/download", response_class=FileResponse)
     def download_stem(
@@ -282,6 +302,7 @@ def create_app(
         bit_depth: BitDepthIn = "24",
         sample_rate: Annotated[int | None, Query()] = None,
         bitrate_kbps: Annotated[int, Query(ge=32, le=512)] = 320,
+        shifted: Annotated[bool, Query(alias="pitch")] = True,
     ) -> FileResponse:
         try:
             body = ExportRequest(
@@ -290,6 +311,7 @@ def create_app(
                 bit_depth=bit_depth,
                 sample_rate=sample_rate,  # type: ignore[arg-type]
                 bitrate_kbps=bitrate_kbps,
+                pitch=shifted,
             )
         except ValidationError as exc:
             raise RequestValidationError(exc.errors()) from exc
@@ -298,6 +320,19 @@ def create_app(
     @app.post("/api/jobs/{job_id}/export", response_class=FileResponse)
     def export_job(job: DoneJob, body: ExportRequest) -> FileResponse:
         return export_files(job, body)
+
+    # -- ton ----------------------------------------------------------------------------
+    @app.get("/api/jobs/{job_id}/pitch")
+    def get_pitch(job: DoneJob) -> PitchOut:
+        return pitch.status(job)
+
+    @app.put("/api/jobs/{job_id}/pitch")
+    def set_pitch(job: DoneJob, body: PitchSettings) -> PitchOut:
+        return pitch.apply(job, body)
+
+    @app.post("/api/jobs/{job_id}/pitch/cancel")
+    def cancel_pitch(job: DoneJob) -> PitchOut:
+        return pitch.cancel(job)
 
     # -- sistem ve masaüstü -----------------------------------------------------------
     app.include_router(
@@ -332,8 +367,8 @@ def create_app(
         def export_job_to_folder(job: DoneJob, body: FolderExportRequest) -> FolderExportOut:
             folder = folders.require_picked(body.folder)
             try:
-                with folders.exporting():
-                    return export_to_folder(engine, storage, job, folder, body)
+                with folders.exporting(), pitch.reading(job, body.pitch) as shifted:
+                    return export_to_folder(engine, storage, job, folder, body, shifted)
             except HTTPException:
                 ensure_not_deleted(job)
                 raise

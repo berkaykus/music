@@ -268,6 +268,23 @@ class ExportRequest(BaseModel):
     bitrate_kbps: int = Field(320, ge=32, le=512)
     layout: ExportLayout = "separate"
     gains_db: dict[str, GainDb] = Field(default_factory=dict)
+    pitch: bool = True  # False: ton değişikliği olmadan
+
+
+class PitchSettings(BaseModel):
+    """Kanal adı → yarım ton (-12..+12, kesirli olabilir). Haritada olmayan kanal değişmez."""
+
+    semitones: dict[str, float] = Field(default_factory=dict)
+    preserve_voice: bool = True  # vokal ailesinde ses rengi korunur
+
+
+class PitchOut(BaseModel):
+    state: Literal["idle", "rendering", "error"]
+    progress: float
+    message: str
+    applied: PitchSettings  # çalınan ve dışa aktarılan
+    requested: PitchSettings  # son istenen; üretim sürerken ya da yarıda kalınca farklıdır
+    versions: dict[str, str]  # sesi değişmiş kanal → adreste kullanılacak sürüm (?v=)
 
 
 class FolderExportRequest(ExportRequest):

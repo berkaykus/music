@@ -73,7 +73,7 @@ def _align(frames: int, rate: int) -> list[str]:
     return ["-map", "0:a:0", "-map_metadata", "-1", "-map_chapters", "-1", "-af", chain]
 
 
-def _encode(
+def encode_preview(
     src: Path, dst: Path, frames: int, rate: int, channels: int, cancel: threading.Event
 ) -> None:
     partial = dst.with_suffix(".part")
@@ -165,7 +165,7 @@ def build_previews(
         futures = {}
         for name, src in inputs.items():
             target = out_dir / f"{name}.mp3"
-            encode = pool.submit(_encode, src, target, frames, rate, channels, cancel)
+            encode = pool.submit(encode_preview, src, target, frames, rate, channels, cancel)
             futures[encode] = ("preview", name)
             futures[pool.submit(peaks_of, name, src)] = ("peaks", name)
         for finished, future in enumerate(as_completed(futures), start=1):
