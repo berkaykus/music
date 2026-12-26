@@ -4,7 +4,10 @@ Kurulum sınamasında kullanılır: programla gelen ffmpeg ve Python, bilgisayar
 bir sistem kitaplığına bağlıysa (ör. Windows N sürümlerinde Media Foundation) hangisi
 olduğunu söyler. Yalnızca standart kitaplığı kullanır.
 
-Kullanım: python pe_imports.py KLASOR [KLASOR ...]
+Kullanım: python pe_imports.py [--ignore a.dll,b.dll] [--shipped onek1,onek2] KLASOR [...]
+  --ignore   eksik olsa da sayılmayacak (isteğe bağlı) kitaplıklar
+  --shipped  adı bu öneklerle başlayan kitaplıklar sistemde bulunsa bile klasörün içinde
+             olmalıdır (ör. Visual C++ çalışma zamanı: hedef bilgisayarda kurulu olmayabilir)
 Çıkış kodu: eksik varsa 1.
 """
 
@@ -66,7 +69,9 @@ def _system_dirs() -> list[Path]:
     return [root / "System32", root]
 
 
-def missing(folders: list[Path]) -> dict[str, dict[str, list[str]]]:
+def missing(
+    folders: list[Path], ignore: frozenset[str] = frozenset(), shipped_only: tuple[str, ...] = ()
+) -> dict[str, dict[str, list[str]]]:
     files = [
         p for folder in folders for p in folder.rglob("*")
         if p.is_file() and p.suffix.lower() in (".exe", ".dll", ".pyd")
@@ -76,8 +81,10 @@ def missing(folders: list[Path]) -> dict[str, dict[str, list[str]]]:
     known: dict[str, bool] = {}
 
     def present(dll: str) -> bool:
-        if dll.startswith(("api-ms-", "ext-ms-")) or dll in shipped:
+        if dll.startswith(("api-ms-", "ext-ms-")) or dll in shipped or dll in ignore:
             return True
+        if shipped_only and dll.startswith(shipped_only):
+            return False
         if dll not in known:
             known[dll] = any((folder / dll).exists() for folder in system)
         return known[dll]
@@ -98,8 +105,14 @@ def missing(folders: list[Path]) -> dict[str, dict[str, list[str]]]:
 def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    folders = [Path(arg) for arg in sys.argv[1:]]
-    report = missing(folders)
+    arguments = sys.argv[1:]
+    options = {"--ignore": "", "--shipped": ""}
+    while arguments and arguments[0] in options:
+        options[arguments[0]] = arguments[1]
+        arguments = arguments[2:]
+    ignore = frozenset(name.lower() for name in options["--ignore"].split(",") if name)
+    prefixes = tuple(name.lower() for name in options["--shipped"].split(",") if name)
+    report = missing([Path(arg) for arg in arguments], ignore, prefixes)
     for kind, title in (("direct", "EKSIK"), ("delayed", "eksik (gecikmeli yukleme)")):
         for dll, users in sorted(report[kind].items()):
             shown = ", ".join(users[:6]) + (f" (+{len(users) - 6})" if len(users) > 6 else "")

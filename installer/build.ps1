@@ -97,13 +97,18 @@ Get-ChildItem -Path (Join-Path $App 'python\Scripts') -Filter '*.exe' -ErrorActi
 Get-ChildItem -Path $App -Recurse -Directory -Filter '__pycache__' | Remove-Item -Recurse -Force
 
 # Visual C++ calisma zamani: hedef bilgisayarda kurulu olmayabilir, uygulamanin yanina konur.
+# Python ile gelen eski kopyalarin uzerine yazilir: PyTorch daha yeni surumu ister.
 $runtime = @('msvcp140.dll', 'msvcp140_1.dll', 'msvcp140_2.dll', 'msvcp140_atomic_wait.dll',
-    'msvcp140_codecvt_ids.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'vcomp140.dll', 'concrt140.dll')
+    'msvcp140_codecvt_ids.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'vcruntime140_threads.dll',
+    'vcomp140.dll', 'concrt140.dll')
 foreach ($dll in $runtime) {
     $source = Join-Path $env:SystemRoot "System32\$dll"
-    $target = Join-Path $App "python\$dll"
-    if ((Test-Path $source) -and -not (Test-Path $target)) { Copy-Item $source $target }
+    if (Test-Path $source) { Copy-Item $source (Join-Path $App "python\$dll") -Force }
 }
+# Paketlerin istedigi her Visual C++ kitapligi klasorde olmali; biri eksikse derleme durur
+# (temiz Windows'ta PyTorch'un yuklenememesinin nedeni buydu).
+& $Python -I (Join-Path $Repo 'scripts\pe_imports.py') --ignore tbb12.dll --shipped vcruntime,msvcp,vcomp,concrt (Join-Path $App 'python')
+if ($LASTEXITCODE -ne 0) { throw "Uygulama klasorunde eksik kitaplik var (yukaridaki liste)" }
 Write-Host "Uygulama klasoru: $before MB -> $(Get-FolderMB $App) MB"
 
 # --- 4. ffmpeg -------------------------------------------------------------

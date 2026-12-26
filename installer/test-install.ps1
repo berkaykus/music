@@ -56,8 +56,8 @@ Step "Sistem kitapliklari (programla gelen ffmpeg ve Python neye bagli)"
 $imports = Join-Path $Repo 'scripts\pe_imports.py'
 & $Py -I -X utf8 $imports (Join-Path $AppDir 'ffmpeg')
 Assert ($LASTEXITCODE -eq 0) "ffmpeg icin gereken sistem kitapliklari bu Windows'ta var"
-& $Py -I -X utf8 $imports (Join-Path $AppDir 'python')
-Write-Host "  (Python klasoru icin yalnizca bilgi; cikis kodu $LASTEXITCODE)"
+& $Py -I -X utf8 $imports --ignore tbb12.dll (Join-Path $AppDir 'python')
+Assert ($LASTEXITCODE -eq 0) "Python ve paketler icin gereken sistem kitapliklari bu Windows'ta var"
 
 Step "Komut satiri"
 Invoke-Checked $Cli @('--version')
