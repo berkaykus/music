@@ -61,7 +61,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: Kurulum betiği (kullanıcının çalıştırdığı ile aynı)
-        run: .\windows\install.ps1 -Device cpu -NoShortcut -Dev
+        run: python scripts\ci_run.py "kaynaktan kurulum (Windows)" -- powershell -NoProfile -ExecutionPolicy Bypass -File windows\install.ps1 -Device cpu -NoShortcut -Dev
       - name: Testler
         run: .\.venv\Scripts\python.exe scripts\ci_run.py "pytest (Windows)" -- .\.venv\Scripts\python.exe -m pytest -q
       - name: Sunucu duman sınaması (test motoru)
@@ -93,7 +93,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: Kurulum betiği (CUDA sürümü)
-        run: .\windows\install.ps1 -Device gpu -NoShortcut -Dev
+        run: python scripts\ci_run.py "kaynaktan kurulum (Windows, CUDA)" -- powershell -NoProfile -ExecutionPolicy Bypass -File windows\install.ps1 -Device gpu -NoShortcut -Dev
       - name: Ekran kartı yokken işlemciye düşme (test motoru dışı yol)
         run: .\.venv\Scripts\python.exe scripts\ci_run.py "CUDA paketi, GPU yok (Windows)" -- .\.venv\Scripts\python.exe scripts\smoke_server.py --preset fast --seconds 10
 

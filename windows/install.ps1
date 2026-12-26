@@ -94,7 +94,17 @@ if ($haveBundled) {
 } else {
     Write-Host "ffmpeg indiriliyor (yaklaşık 100 MB)..."
     $tmp = Join-Path $env:TEMP ("stemlab-ffmpeg-" + [Guid]::NewGuid().ToString('N'))
-    Get-Zip 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip' $tmp
+    # Tek bir indirme adresine bağlı kalınmaz: biri yanıt vermezse sıradaki denenir.
+    $sources = @(
+        'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip',
+        'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-win64-lgpl-8.1.zip',
+        'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-lgpl.zip')
+    $downloaded = $false
+    foreach ($source in $sources) {
+        try { Get-Zip $source $tmp; $downloaded = $true; break }
+        catch { Write-Host "  indirilemedi ($source): $($_.Exception.Message)" }
+    }
+    if (-not $downloaded) { throw "ffmpeg indirilemedi. İnternet bağlantınızı denetleyip betiği yeniden çalıştırın." }
     foreach ($name in @('ffmpeg.exe', 'ffprobe.exe')) {
         $exe = Get-ChildItem -Path $tmp -Recurse -Filter $name | Select-Object -First 1
         if (-not $exe) { throw "$name indirilen pakette bulunamadı." }
