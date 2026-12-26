@@ -217,6 +217,7 @@ class _DecodeLog:
 
     errors: list[str]
     silence: int = 0  # zaman damgası boşluklarına eklenen sessizlik (örnek)
+    decoded: int | None = None  # doldurmadan önce çözücüden çıkan örnek sayısı (kanal başına)
     estimated: bool = False  # bildirilen süre bit hızından tahmin
     disk_full: bool = False
 
@@ -226,8 +227,11 @@ def _read_log(handle: IO[bytes]) -> _DecodeLog:
     handle.seek(0)
     for line in handle:
         added = re.search(rb"adding (\d+) audio samples of silence", line)
+        counted = re.search(rb"Number of samples: (\d+)", line)
         if added:
             result.silence += int(added[1])
+        elif counted:
+            result.decoded = int(counted[1])
         elif b"Estimating duration from bitrate" in line:
             result.estimated = True
         elif b"[error]" in line or b"[fatal]" in line:
@@ -292,7 +296,11 @@ def decode(
 
     def attempt(layout: str | None, fill: bool) -> tuple[int | None, _DecodeLog]:
         raw.unlink(missing_ok=True)
-        filters = [f for f in (layout, "aresample=async=1" if fill else None) if f]
+        # Doldurulan sessizliğin uzunluğu, doldurmadan önceki örnek sayısından (astats)
+        # hesaplanır: ffmpeg'in "sessizlik eklendi" iletisi her sürümde yazılmaz.
+        count = "astats=metadata=0:measure_perchannel=none:measure_overall=Number_of_samples"
+        filters = [layout, *([count, "aresample=async=1"] if fill else [])]
+        filters = [f for f in filters if f]
         command = [
             paths.ffmpeg_exe(), "-nostdin", "-nostats", "-loglevel", "level+verbose", "-y",
             *(["-f", "wav", "-ignore_length", "1"] if details.ignore_length else []),
@@ -326,6 +334,9 @@ def decode(
             )
         raise AudioDecodeError(f"Ses dosyası çözülemedi: {name}{reason}")
     seconds = frames / info.sample_rate
+    if report.decoded is not None:
+        filled = frames - report.decoded
+        report.silence = filled if filled >= 0.02 * info.sample_rate else 0
     if code != 0:
         raise AudioDecodeError(
             f"Ses dosyası sonuna kadar çözülemedi: {name}. Yalnızca ilk {_tr(seconds)} sn "
