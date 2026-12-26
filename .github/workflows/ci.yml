@@ -103,7 +103,9 @@ jobs:
       contents: write
     defaults:
       run:
-        shell: powershell
+        # pwsh: adım betikleri UTF-8 okunur (Türkçe başlıklar bozulmaz). Kurulum betikleri yine
+        # kullanıcıların bilgisayarındaki Windows PowerShell 5.1 ile çalıştırılır.
+        shell: pwsh
     env:
       STEMLAB_HOME: ${{ github.workspace }}\.stemlab-home
       GITHUB_TOKEN: ${{ github.token }}
@@ -120,9 +122,25 @@ jobs:
           path: build/installer/*
           if-no-files-found: error
           compression-level: 0
+      - name: Kurulum sihirbazının ekran görüntüsü (Türkçe ilk sayfa)
+        continue-on-error: true
+        run: |
+          powershell -NoProfile -Command "try { Set-DisplayResolution -Width 1920 -Height 1080 -Force } catch { }"
+          New-Item -ItemType Directory -Force -Path ci-out | Out-Null
+          $setup = (Get-ChildItem build\installer\*-setup.exe | Select-Object -First 1).FullName
+          $wizard = Start-Process -FilePath $setup -ArgumentList '/LANG=turkish', '/CURRENTUSER' -PassThru
+          Start-Sleep -Seconds 12
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bitmap = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
+          $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+          $graphics.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+          $bitmap.Save((Join-Path $PWD 'ci-out\wizard.png'))
+          # Sihirbaz ilk sayfada kapatılır; hiçbir şey kurulmamıştır.
+          Get-Process | Where-Object { $_.ProcessName -like 'stemlab-*-setup*' } | Stop-Process -Force
       - name: Kur, gerçek modelle dene, kaldır
         run: |
-          try { Set-DisplayResolution -Width 1920 -Height 1080 -Force } catch { Write-Host "Ekran çözünürlüğü değiştirilemedi: $_" }
+          powershell -NoProfile -Command "try { Set-DisplayResolution -Width 1920 -Height 1080 -Force } catch { Write-Host 'Ekran cozunurlugu degistirilemedi' }"
           $setup = (Get-ChildItem build\installer\*-setup.exe | Select-Object -First 1).FullName
           python scripts\ci_run.py "kurulum sınaması" -- powershell -NoProfile -ExecutionPolicy Bypass -File installer\test-install.ps1 -Setup $setup -OutDir ci-out -GpuPack
       - name: Taslak sürüme yükle
@@ -150,7 +168,7 @@ jobs:
         if: ${{ always() }}
         run: |
           $files = @()
-          foreach ($path in @('ci-out\selftest\mixer.png', 'ci-out\app.log', 'ci-out\install.log')) {
+          foreach ($path in @('ci-out\wizard.png', 'ci-out\selftest\mixer.png', 'ci-out\selftest\settings.png', 'ci-out\app.log', 'ci-out\install.log')) {
             if (Test-Path $path) { $files += (Resolve-Path $path).Path }
           }
           if ($files.Count -eq 0) { Write-Host "Yüklenecek çıktı yok."; exit 0 }
@@ -158,6 +176,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             gh release create ci-debug --draft --title "CI deneme çıktıları" --notes "Otomatik denemelerin ekran görüntüleri ve günlükleri. Silinebilir." --target $env:GITHUB_SHA
           }
+          gh release edit ci-debug --draft --title "CI deneme çıktıları"
           gh release upload ci-debug $files --clobber
 
   installer-clean:
@@ -167,7 +186,7 @@ jobs:
     timeout-minutes: 90
     defaults:
       run:
-        shell: powershell
+        shell: pwsh
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4

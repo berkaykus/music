@@ -159,6 +159,26 @@ def run(window, url: str, outcome: dict) -> None:
     print(f"4/6 mikser ekranı açıldı (dalga biçimi sayısı: {canvases})")
     _screenshot(out_dir / "mixer.png")
 
+    # Ayarlar paneli: düğmeyle açılır, sürümü ve NVIDIA paketi bölümünü gösterir.
+    window.evaluate_js(
+        "[...document.querySelectorAll('button')]"
+        ".find((b) => b.textContent.trim() === 'Ayarlar')?.click()"
+    )
+    _wait_for(
+        window,
+        "document.body.innerText.includes('NVIDIA hızlandırma paketi') && "
+        f"document.body.innerText.includes('stemlab {system['version']}')",
+        "ayarlar paneli",
+        timeout=20,
+    )
+    time.sleep(1.0)
+    _screenshot(out_dir / "settings.png")
+    window.evaluate_js(
+        "[...document.querySelectorAll('button')]"
+        ".find((b) => b.textContent.trim() === 'Kapat')?.click()"
+    )
+    print("    ayarlar paneli açıldı")
+
     folder = _request(f"{url}/api/system/pick-folder", "POST", {})["path"]
     if not folder:
         raise RuntimeError("klasör seçilemedi")
