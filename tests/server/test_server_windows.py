@@ -51,6 +51,8 @@ def test_cancel_then_delete_with_locked_output(client, engine, data_dir):
     job_id = upload(client).json()["id"]
     wait_status(client, job_id, "running")
     folder = data_dir / "jobs" / job_id
+    # İş "running" göründüğü anda sunucu stems klasörünü henüz açmamış olabilir.
+    (folder / "stems").mkdir(exist_ok=True)
     (folder / "stems" / "bass.wav").write_bytes(b"yarim")
     with held_open(folder / "stems" / "bass.wav"):
         client.post(f"/api/jobs/{job_id}/cancel")

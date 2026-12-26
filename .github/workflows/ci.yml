@@ -33,6 +33,7 @@ jobs:
       - name: Testler
         run: uv run --no-sync python scripts/ci_run.py "pytest (Linux)" -- uv run --no-sync pytest -q
       - name: Sunucu duman sınaması (test motoru)
+        if: ${{ !cancelled() }}
         env:
           STEMLAB_BACKEND: fake
         run: uv run --no-sync python scripts/ci_run.py "sunucu (Linux, test motoru)" -- uv run --no-sync python scripts/smoke_server.py
@@ -62,12 +63,15 @@ jobs:
       - name: Testler
         run: .\.venv\Scripts\python.exe scripts\ci_run.py "pytest (Windows)" -- .\.venv\Scripts\python.exe -m pytest -q
       - name: Sunucu duman sınaması (test motoru)
+        if: ${{ !cancelled() }}
         env:
           STEMLAB_BACKEND: fake
         run: .\.venv\Scripts\python.exe scripts\ci_run.py "sunucu (Windows, test motoru)" -- .\.venv\Scripts\python.exe scripts\smoke_server.py
       - name: Sunucu duman sınaması (gerçek model, Hızlı ön ayar)
+        if: ${{ !cancelled() }}
         run: .\.venv\Scripts\python.exe scripts\ci_run.py "sunucu (Windows, gerçek model)" -- .\.venv\Scripts\python.exe scripts\smoke_server.py --preset fast --seconds 10
       - name: Masaüstü penceresi öz sınaması
+        if: ${{ !cancelled() }}
         env:
           STEMLAB_BACKEND: fake
         run: .\.venv\Scripts\python.exe scripts\ci_run.py "masaüstü penceresi (Windows)" -- .\.venv\Scripts\python.exe -m stemlab.desktop --self-test
