@@ -195,6 +195,7 @@ Bu kurulum ucuncu taraf yazilimlar icerir; her biri kendi lisansiyla dagitilir:
 - PyTorch, torchvision (BSD), NumPy, SciPy, librosa, soundfile, soxr, FastAPI, uvicorn,
   audio-separator (MIT) ve bagimliliklari - lisans metinleri python\Lib\site-packages
   altindaki her paketin *.dist-info klasorundedir.
+- alphaTab (MPL 2.0) ve Bravura yazi tipi (SIL OFL 1.1) - web arayuzunun nota gorunumu
 - FFmpeg (LGPL) - ffmpeg\LICENSE.txt ve ffmpeg\KAYNAK.txt
 - Microsoft Visual C++ calisma zamani ve Edge WebView2 (Microsoft lisans kosullari)
 

@@ -400,6 +400,7 @@ def _summarize(result: Transcription) -> NotesSummary:
         tempo_steady=info.steady,
         meter=f"{info.beats_per_bar}/4",
         meter_is_guess=info.meter_is_guess,
+        measure_starts=[round(s, 3) for s in info.measure_starts],
         tuning_hz=finite(info.reference_hz, 1000),
         tuning_cents=finite(info.tuning_cents),
         parts=[NotePartOut(name=p, count=len(result.notes.get(p, ()))) for p in PARTS],

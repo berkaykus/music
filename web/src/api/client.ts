@@ -73,6 +73,8 @@ export const api = {
   startNotes: async (id: string) => (await post(notesPath(id))).json() as Promise<NotesState>,
   cancelNotes: async (id: string) => (await post(`${notesPath(id)}/cancel`)).json() as Promise<NotesState>,
   notesTab: async (id: string) => (await request(`${notesPath(id)}/tab`)).text(),
+  /** The text of a MusicXML file. */
+  notesFile: async (id: string, file: string) => (await request(`${notesPath(id)}/files/${encodeURIComponent(file)}`)).text(),
   /** One file, or all of them as a ZIP. */
   downloadNotes: async (id: string, file: string | null): Promise<Download> => {
     const res = await request(`${notesPath(id)}/${file === null ? "zip" : `files/${encodeURIComponent(file)}`}`);

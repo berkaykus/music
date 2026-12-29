@@ -1,6 +1,9 @@
 /** Made-up transcription result, in the shape of `GET /api/jobs/{id}/notes`. */
 import type { NoteFile, NotePart, NotesSummary } from "../src/api/types";
 
+const MEASURES = 34;
+const MEASURE_SECONDS = 1.875;
+
 export function notesFiles(title: string): NoteFile[] {
   const file = (label: string, part: NotePart | null, kind: NoteFile["kind"], bytes: number): NoteFile => ({ name: `${title} - ${label}`, part, kind, bytes });
   return [
@@ -23,6 +26,7 @@ export const notesSummary = (title: string): NotesSummary => ({
   tempo_steady: true,
   meter: "4/4",
   meter_is_guess: true,
+  measure_starts: Array.from({ length: MEASURES }, (_, i) => i * MEASURE_SECONDS),
   tuning_hz: 442.31,
   tuning_cents: 9.1,
   parts: [{ name: "bas", count: 412 }, { name: "vokal", count: 268 }, { name: "davul", count: 1104 }],
@@ -48,4 +52,61 @@ export function notesTab(title: string): string {
   ];
   return [`${title} - bas tabı`, "Ton: Re minör · 128.0 vuruş/dk", "Akort (pesten tize): E1 A1 D2 G2", "Sütun başına 1/16 nota; üstteki sayılar vuruşlardır.", "",
     ...Array.from({ length: 24 }, (_, i) => line(i * 2 + 1)).flat()].join("\n");
+}
+
+/** [pitch, length in sixteenths, string, fret]; no pitch = rest. Drums: several "pitches" at once. */
+type Event = [pitch: string, size: number, string?: number, fret?: number];
+
+const BASS: Event[][] = [
+  [["D3", 4, 2, 0], ["D3", 4, 2, 0], ["C3", 2, 3, 3], ["", 2], ["F3", 4, 2, 3]],
+  [["D3", 4, 3, 5], ["D3", 4, 3, 5], ["C3", 2, 3, 3], ["D3", 2, 2, 0], ["F2", 4, 4, 1]],
+  [["Bb2", 8, 3, 1], ["A2", 6, 3, 0], ["G4", 1, 1, 12], ["", 1]],
+];
+const VOICE: Event[][] = [
+  [["", 4], ["A4", 4], ["Bb4", 2], ["A4", 2], ["G4", 4]],
+  [["F4", 8], ["E4", 4], ["C#5", 4]],
+  [["D5", 16]],
+];
+const DRUMS: Event[][] = [
+  [["36 42", 2], ["42", 2], ["38 42", 2], ["42", 2], ["36 42", 2], ["36 42", 2], ["38 42", 2], ["42", 2]],
+  [["36 49", 2], ["42", 2], ["38 42", 2], ["42", 2], ["36 51", 2], ["36 51", 2], ["38 51", 1], ["38", 1], ["47", 1], ["45", 1]],
+];
+/** Staff position and notehead per General MIDI number, as the engine writes them. */
+const KIT: Record<string, [step: string, octave: number, cross: boolean, name: string]> = {
+  36: ["F", 4, false, "Kick"], 38: ["C", 5, false, "Trampet"], 42: ["G", 5, true, "Hi-hat (kapalı)"], 45: ["A", 4, false, "Pes tom"],
+  47: ["D", 5, false, "Orta tom"], 49: ["A", 5, true, "Zil"], 51: ["F", 5, true, "Ride"],
+};
+const TYPES: Record<number, string> = { 16: "whole", 8: "half", 6: "quarter", 4: "quarter", 2: "eighth", 1: "16th" };
+
+/** MusicXML in the shape the engine writes it. */
+export function notesXml(title: string, part: NotePart): string {
+  const drums = part === "davul";
+  const bass = part === "bas";
+  const place = (name: string) => {
+    if (drums) return `<unpitched><display-step>${KIT[name]![0]}</display-step><display-octave>${KIT[name]![1]}</display-octave></unpitched>`;
+    const alter = { b: -1, "#": 1 }[name[1]!];
+    return `<pitch><step>${name[0]}</step>${alter ? `<alter>${alter}</alter>` : ""}<octave>${name.at(-1)}</octave></pitch>`;
+  };
+  const note = ([names, size, string, fret]: Event) =>
+    names.split(" ").map((name, i) =>
+      `<note>${i ? "<chord/>" : ""}${name ? place(name) : "<rest/>"}<duration>${size}</duration>${drums && name ? `<instrument id="P1-I${name}"/>` : ""}` +
+      `<voice>1</voice><type>${TYPES[size]}</type>${size === 6 ? "<dot/>" : ""}${drums && name && KIT[name]![2] ? "<notehead>x</notehead>" : ""}` +
+      `${string ? `<notations><technical><string>${string}</string><fret>${fret}</fret></technical></notations>` : ""}</note>`,
+    ).join("");
+  const tuning = [["E", 1], ["A", 1], ["D", 2], ["G", 2]]
+    .map(([step, octave], i) => `<staff-tuning line="${i + 1}"><tuning-step>${step}</tuning-step><tuning-octave>${octave}</tuning-octave></staff-tuning>`).join("");
+  const attributes =
+    `<attributes><divisions>4</divisions>${drums ? "" : "<key><fifths>-1</fifths><mode>minor</mode></key>"}<time><beats>4</beats><beat-type>4</beat-type></time>` +
+    `<clef>${drums ? "<sign>percussion</sign>" : bass ? "<sign>F</sign><line>4</line>" : "<sign>G</sign><line>2</line>"}</clef>` +
+    `${bass ? `<staff-details>${tuning}</staff-details><transpose><chromatic>0</chromatic><octave-change>-1</octave-change></transpose>` : ""}</attributes>` +
+    `<direction placement="above"><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>128</per-minute></metronome></direction-type><sound tempo="128"/></direction>`;
+  const instruments = drums
+    ? Object.entries(KIT).map(([id, kit]) => `<score-instrument id="P1-I${id}"><instrument-name>${kit[3]}</instrument-name></score-instrument>`).join("") +
+      Object.keys(KIT).map((id) => `<midi-instrument id="P1-I${id}"><midi-channel>10</midi-channel><midi-unpitched>${Number(id) + 1}</midi-unpitched></midi-instrument>`).join("")
+    : "";
+  const bars = { bas: BASS, vokal: VOICE, davul: DRUMS }[part];
+  const measures = Array.from({ length: MEASURES }, (_, i) => `<measure number="${i + 1}">${i ? "" : attributes}${bars[i % bars.length]!.map(note).join("")}</measure>`);
+  const name = title.replace(/[&<>]/g, (c) => `&#${c.charCodeAt(0)};`);
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<score-partwise version="4.0"><work><work-title>${name}</work-title></work>` +
+    `<part-list><score-part id="P1"><part-name>${part}</part-name>${instruments}</score-part></part-list><part id="P1">${measures.join("\n")}</part></score-partwise>`;
 }

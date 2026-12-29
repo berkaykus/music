@@ -12,6 +12,7 @@
     "preview:mock": "vite preview --mode mock"
   },
   "dependencies": {
+    "@coderline/alphatab": "^1.10.0",
     "@fontsource/barlow": "^6.0.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"

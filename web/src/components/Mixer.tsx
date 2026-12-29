@@ -11,6 +11,7 @@ import { t } from "../strings";
 import { ExportDialog } from "./ExportDialog";
 import { NotesPanel, useNotes } from "./Notes";
 import { PitchPanel, StemPitch, usePitch } from "./Pitch";
+import type { Playhead } from "./Score";
 import { SaveNotice } from "./SaveNotice";
 import { Fader } from "./Fader";
 import { Icon, Segmented } from "./ui";
@@ -149,6 +150,7 @@ export function Mixer({ job, back }: { job: Job; back: ReactNode }) {
   const ruler = useRef<HTMLDivElement>(null);
   const meters = useRef(new Map<string, HTMLElement>());
   const scrubbing = useRef<number | null>(null);
+  const followers = useRef(new Set<(seconds: number) => void>());
 
   const paint = useCallback(() => {
     const at = scrubbing.current ?? engine.current?.position ?? 0;
@@ -156,6 +158,7 @@ export function Mixer({ job, back }: { job: Job; back: ReactNode }) {
     if (time.current) time.current.textContent = clock(at, true);
     ruler.current?.setAttribute("aria-valuenow", at.toFixed(1));
     ruler.current?.setAttribute("aria-valuetext", clock(at));
+    for (const listener of followers.current) listener(at);
   }, [engine, duration]);
 
   useEffect(() => {
@@ -197,6 +200,18 @@ export function Mixer({ job, back }: { job: Job; back: ReactNode }) {
       paint();
     },
     [duration, engine, paint],
+  );
+
+  const playhead = useMemo<Playhead>(
+    () => ({
+      follow: (listener) => {
+        followers.current.add(listener);
+        listener(engine.current?.position ?? 0);
+        return () => void followers.current.delete(listener);
+      },
+      seek: (seconds) => engine.current?.seek(seconds),
+    }),
+    [engine],
   );
 
   const waiting = rootsOf(stems).some((s) => !s.silent && state.tracks[s.name] !== "ready" && state.tracks[s.name] !== "failed");
@@ -383,7 +398,7 @@ export function Mixer({ job, back }: { job: Job; back: ReactNode }) {
       )}
 
       {showPitch && <PitchPanel job={job} pitch={pitch} />}
-      {showNotes && <NotesPanel job={job} notes={notes} shifted={!!pitchNow} saving={saver.busy} onSave={(file) => void saver.saveNotes(file)} />}
+      {showNotes && <NotesPanel job={job} notes={notes} shifted={!!pitchNow} saving={saver.busy} playhead={playhead} onSave={(file) => void saver.saveNotes(file)} />}
 
       <div className="desk" ref={desk}>
         <div className="ruler-row">

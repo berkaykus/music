@@ -164,6 +164,9 @@ her modelin lisansı denetlenmelidir.
 Ton değiştirme için kullanılan `pedalboard` (içindeki Rubber Band ile) GPLv3 lisanslıdır;
 program dağıtılacaksa ya tümü GPL ile uyumlu olmalı ya da bu bileşen değiştirilmelidir.
 
+Nota görünümü [alphaTab](https://alphatab.net) (MPL 2.0) ve Bravura nota yazı tipiyle (SIL OFL 1.1)
+çizilir. alphaTab'ın koşulu gereği notadaki küçük alphaTab işareti kaldırılamaz ve gizlenemez.
+
 Kurulum programı FFmpeg'in LGPL lisanslı, paylaşımlı kitaplıklı derlemesini
 değiştirmeden içerir (kaynağı ve lisansı kurulum klasöründeki `ffmpeg\KAYNAK.txt`
 ve `ffmpeg\LICENSE.txt` dosyalarındadır). Diğer bileşenlerin lisansları

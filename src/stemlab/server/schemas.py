@@ -313,6 +313,8 @@ class NotesSummary(BaseModel):
     tempo_steady: bool
     meter: str  # "4/4"
     meter_is_guess: bool
+    # MusicXML'deki ölçülerin başları (saniye); önceki sürümün sonuçlarında boş
+    measure_starts: list[float] = []
     tuning_hz: float  # La4
     tuning_cents: float
     parts: list[NotePartOut]

@@ -129,6 +129,7 @@ def test_summary(client, fake):
         "tempo_steady": True,
         "meter": "4/4",
         "meter_is_guess": True,
+        "measure_starts": [0.0],
         "tuning_cents": 10.0,
         "parts": [
             {"name": "bas", "count": 3},
@@ -273,6 +274,13 @@ def test_result_survives_a_restart(engine, data_dir, fake):
     with local_client(create_app(engine, data_dir)) as client:
         assert client.get(url(job)).json() == before
         assert client.get(url(job, "/zip")).status_code == 200
+    path = data_dir / "jobs" / job["id"] / "notes.json"
+    record = json.loads(path.read_text("utf-8"))
+    del record["summary"]["measure_starts"]  # önceki sürümün kaydı
+    path.write_text(json.dumps(record), "utf-8")
+    with local_client(create_app(engine, data_dir)) as client:
+        old = client.get(url(job)).json()
+        assert old["state"] == "ready" and old["summary"]["measure_starts"] == []
     folder = next((data_dir / "jobs" / job["id"] / "notes").iterdir())
     next(folder.glob("*.mid")).unlink()
     with local_client(create_app(engine, data_dir)) as client:

@@ -96,6 +96,13 @@ class SongInfo:
         steps = (0, 2, 4, 5, 7, 9, 11) if self.mode == "major" else (0, 2, 3, 5, 7, 8, 10)
         return frozenset((self.tonic + s) % 12 for s in steps)
 
+    @property
+    def measure_starts(self) -> tuple[float, ...]:
+        """MusicXML'deki ölçülerin kayıttaki başları (saniye), varsa eksik ilk ölçüyle birlikte."""
+        first = [0] if self.downbeat else []
+        bars = range(self.downbeat, len(self.beats), self.beats_per_bar)
+        return tuple(self.beats[k] for k in (*first, *bars))
+
     def position(self, time: float | np.ndarray) -> np.ndarray:
         """Zamanı (saniye) ``beats[0]``'dan sayılan vuruş konumuna çevirir."""
         beats = np.asarray(self.beats)

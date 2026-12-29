@@ -13,7 +13,12 @@ export default defineConfig(async ({ mode }) => {
   }
   return {
     plugins,
-    build: { outDir: "dist", target: "es2022" },
+    build: {
+      outDir: "dist",
+      target: "es2022",
+      chunkSizeWarningLimit: 1800, // the score renderer, loaded only when a score is shown
+      rolldownOptions: { output: { comments: { legal: true } } },
+    },
     server: mock ? {} : { proxy: { "/api": API_TARGET } },
   };
 });

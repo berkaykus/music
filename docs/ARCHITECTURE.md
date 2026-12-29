@@ -189,6 +189,7 @@ notalarını, şarkının tonunu, temposunu, ölçüsünü ve akordunu çıkarı
 `{"state":"idle|running|ready|error","progress","message","summary"}`. `summary` hazır sonuçtur;
 yeniden çıkarma sürerken eskisi kalır: `key` ve `alternatives` (`{"name","score"}`),
 `key_confidence`, `tempo`, `tempo_alternative`, `tempo_steady`, `meter`, `meter_is_guess`,
+`measure_starts` (MusicXML'deki ölçülerin kayıttaki başları, saniye; önceki sürümün sonuçlarında boş),
 `tuning_hz`, `tuning_cents`, `parts` (`{"name":"bas|vokal|davul","count"}`), `warnings`,
 `files` (`{"name","part","kind":"midi|musicxml|tab|info","bytes"}`).
 

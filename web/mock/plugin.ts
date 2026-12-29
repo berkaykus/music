@@ -18,7 +18,7 @@ import { createReadStream, statSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Connect, Plugin } from "vite";
 import type { ExportRequest, Job, JobOptions, NotesState, PitchSettings, PitchState, Preset, Stem, System } from "../src/api/types";
-import { notesFiles, notesSummary, notesTab } from "./notes.ts";
+import { notesFiles, notesSummary, notesTab, notesXml } from "./notes.ts";
 import { CHILDREN, MAIN, RATE, encode, preview, samples } from "./synth.ts";
 
 const SECONDS = Number(process.env.MOCK_SECONDS ?? 64);
@@ -356,9 +356,10 @@ async function notesApi(req: IncomingMessage, res: ServerResponse, job: Job, res
     if (!folders.has(body.folder)) return json(res, 403, { detail: "Bu klasör bu oturumda seçilmedi. Önce klasörü seçin." });
     return json(res, 200, { folder: body.folder, files: body.files ?? names, warnings: [] });
   }
-  const name = decodeURIComponent(rest.replace(/^files\//, ""));
-  if (!names.includes(name)) return json(res, 404, { detail: "Böyle bir nota dosyası yok." });
-  return attachment(res, name, "application/octet-stream", Buffer.from(name.endsWith("tab.txt") ? notesTab(job.title) : name));
+  const file = notesFiles(job.title).find((f) => f.name === decodeURIComponent(rest.replace(/^files\//, "")));
+  if (!file) return json(res, 404, { detail: "Böyle bir nota dosyası yok." });
+  const text = file.kind === "tab" ? notesTab(job.title) : file.kind === "musicxml" ? notesXml(job.title, file.part!) : file.name;
+  return attachment(res, file.name, "application/octet-stream", Buffer.from(text));
 }
 
 const EMPTY_ZIP = Buffer.concat([Buffer.from("PK\x05\x06"), Buffer.alloc(18)]);

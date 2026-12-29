@@ -1,9 +1,12 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { Job, NotesState, NotesSummary } from "../api/types";
 import { errorText, percent } from "../lib/format";
 import { fileRows, noteFacts } from "../lib/notes";
+import { sheetParts, zoomStep } from "../lib/score";
 import { t } from "../strings";
+import { Score, type Playhead } from "./Score";
+import { Segmented } from "./ui";
 
 const POLL_MS = 700;
 
@@ -68,6 +71,7 @@ export function NotesPanel(props: {
   /** The stems are played at a changed pitch; the notes are not. */
   shifted: boolean;
   saving: boolean;
+  playhead: Playhead;
   /** One file, or all of them (null). */
   onSave: (file: string | null) => void;
 }) {
@@ -100,12 +104,13 @@ export function NotesPanel(props: {
       </div>
       {notes.error && <p className="error-box" role="alert">{notes.error}</p>}
       {props.shifted && <p className="muted">{t.notes.shifted}</p>}
-      {summary && !running && <Result job={job} summary={summary} saving={saving} onSave={onSave} />}
+      {summary && !running && <Result job={job} summary={summary} saving={saving} playhead={props.playhead} onSave={onSave} />}
     </section>
   );
 }
 
-function Result({ job, summary, saving, onSave }: { job: Job; summary: NotesSummary; saving: boolean; onSave: (file: string) => void }) {
+function Result(props: { job: Job; summary: NotesSummary; saving: boolean; playhead: Playhead; onSave: (file: string) => void }) {
+  const { job, summary, saving, onSave } = props;
   return (
     <>
       <dl className="notes-facts">
@@ -119,6 +124,7 @@ function Result({ job, summary, saving, onSave }: { job: Job; summary: NotesSumm
           </div>
         ))}
       </dl>
+      <SheetView job={job} summary={summary} playhead={props.playhead} />
       <div className="notes-columns">
         <section>
           <h2>{t.notes.files}</h2>
@@ -155,8 +161,77 @@ function Result({ job, summary, saving, onSave }: { job: Job; summary: NotesSumm
           </section>
         )}
       </div>
-      {summary.files.some((f) => f.kind === "tab") && <BassTab job={job} />}
     </>
+  );
+}
+
+/** The score of one part with its controls; for the bass also the tab as text. */
+function SheetView({ job, summary, playhead }: { job: Job; summary: NotesSummary; playhead: Playhead }) {
+  const parts = sheetParts(summary);
+  const [chosen, setChosen] = useState(parts[0]?.part);
+  const [zoom, setZoom] = useState(100);
+  const [following, setFollowing] = useState(true);
+  const [asText, setAsText] = useState(false);
+  const [ready, setReady] = useState(false);
+  const [printing, setPrinting] = useState(false);
+  const onPrinted = useCallback(() => setPrinting(false), []);
+  const shown = parts.find((p) => p.part === chosen);
+  if (!shown) return null;
+  const synced = summary.measure_starts.length > 0;
+  const hasText = shown.part === "bas" && summary.files.some((f) => f.kind === "tab");
+  const text = hasText && asText;
+  return (
+    <section className="sheet">
+      <div className="sheet-tools">
+        <h2>{t.score.heading}</h2>
+        <Segmented
+          legend={t.score.part}
+          name="score-part"
+          value={shown.part}
+          options={parts.map(({ part }) => ({ value: part, label: t.notes.parts[part] }))}
+          onChange={setChosen}
+        />
+        {hasText && (
+          <button type="button" className="button small" aria-pressed={text} onClick={() => setAsText(!text)}>{t.score.text}</button>
+        )}
+        {!text && (
+          <>
+            <span className="stepper" role="group" aria-label={t.score.zoom}>
+              <button type="button" aria-label={t.score.zoomOut} title={t.score.zoomOut} disabled={zoomStep(zoom, -1) === zoom} onClick={() => setZoom(zoomStep(zoom, -1))}>−</button>
+              <output className="num">%{zoom}</output>
+              <button type="button" aria-label={t.score.zoomIn} title={t.score.zoomIn} disabled={zoomStep(zoom, 1) === zoom} onClick={() => setZoom(zoomStep(zoom, 1))}>+</button>
+            </span>
+            {synced && (
+              <label className="check">
+                <input type="checkbox" checked={following} onChange={(e) => setFollowing(e.target.checked)} />
+                {t.score.follow}
+              </label>
+            )}
+            <button type="button" className="button small sheet-print" title={t.score.printHint} disabled={!ready} onClick={() => setPrinting(true)}>{t.score.print}</button>
+          </>
+        )}
+      </div>
+      {text ? (
+        <BassTab job={job} />
+      ) : (
+        <>
+          <Score
+            key={shown.part}
+            job={job}
+            summary={summary}
+            part={shown.part}
+            file={shown.file.name}
+            zoom={zoom}
+            following={following}
+            playhead={playhead}
+            printing={printing}
+            onPrinted={onPrinted}
+            onReady={setReady}
+          />
+          <p className="hint">{synced ? t.score.seek : t.notes.outdated}</p>
+        </>
+      )}
+    </section>
   );
 }
 

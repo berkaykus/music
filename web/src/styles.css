@@ -216,6 +216,29 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--ink); width: 1
 .notes-tab-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px; }
 .tab-text { max-height: 340px; margin: 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); overflow: auto; overscroll-behavior: contain; font: 0.87rem/1.35 ui-monospace, Consolas, "DejaVu Sans Mono", monospace; }
 
+.sheet { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.sheet-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 18px; }
+.sheet-tools .check { align-items: center; }
+.sheet-tools .check input { margin: 0; }
+.sheet-tools output { display: grid; place-items: center; min-width: 52px; border-inline: 1px solid var(--line); }
+.sheet-tools .button[aria-pressed="true"]:not(:disabled) { background: var(--ink); border-color: var(--ink); color: var(--bg); }
+.sheet-print { margin-left: auto; }
+/* The score is printed matter: dark on paper, also in the dark interface. */
+.score { max-height: min(72dvh, 780px); border-radius: var(--radius); background: #faf8f3; color: #181818; overflow: hidden auto; overscroll-behavior: contain; scrollbar-gutter: stable; color-scheme: light; }
+.score-page { position: relative; margin: 0 clamp(12px, 3vw, 44px); padding: 26px 0 30px; }
+.score-head { margin-bottom: 14px; text-align: center; overflow-wrap: anywhere; }
+.score-head h3 { margin: 0; font-size: 1.6rem; line-height: 1.2; }
+.score-head p { margin-top: 3px; color: #5b5a55; }
+.score-state { padding: 60px 0; text-align: center; color: #5b5a55; }
+.score-line { position: relative; content-visibility: auto; }
+.score-page > .score-line { margin-inline: auto; }
+.score-page[data-seekable] .score-line { cursor: pointer; }
+.score-now { position: absolute; border-radius: 4px; background: color-mix(in srgb, var(--stem, #f2c94c) 34%, transparent); }
+.at-surface-svg { position: relative; display: block; overflow: visible; }
+.at-surface-svg text { dominant-baseline: alphabetic; white-space: pre; user-select: none; }
+.at-surface-svg .at { font-family: stemlab-music; font-size: 34px; font-kerning: none; line-height: 1; }
+.printout { display: none; }
+
 .desk { --pos: 0; flex: 1; padding-bottom: 24px; }
 .ruler-row, .track { display: grid; grid-template-columns: var(--strip) minmax(0, 1fr); }
 .ruler-row { position: sticky; top: 0; z-index: 3; background: var(--bg); border-block: 1px solid var(--line); }
@@ -415,6 +438,15 @@ dialog.settings { width: min(100% - 24px, 680px); padding-bottom: 0; }
   .export .plain { grid-template-columns: minmax(0, 1fr); }
   .export .dialog-actions { margin-inline: -18px; padding-inline: 18px; flex-wrap: wrap; }
   .export-state { flex-basis: 100%; }
+}
+
+@page { margin: 13mm; }
+@media print {
+  body:has(> .printout) { display: block; background: #fff; }
+  body:has(> .printout) > :not(.printout) { display: none !important; }
+  :root:has(.printout) { background: #fff; }
+  .printout { display: block; color: #000; }
+  .printout .score-line { margin-inline: auto; content-visibility: visible; break-inside: avoid; }
 }
 
 @media (prefers-reduced-motion: reduce) {

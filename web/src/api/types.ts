@@ -137,6 +137,8 @@ export interface NotesSummary {
   tempo_steady: boolean;
   meter: string;
   meter_is_guess: boolean;
+  /** Start of every measure of the MusicXML files, in seconds; empty in results of an older version. */
+  measure_starts: number[];
   tuning_hz: number;
   tuning_cents: number;
   /** Always all three; 0 = nothing was written for it. */

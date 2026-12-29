@@ -211,6 +211,33 @@ def test_musicxml_round_trip(tmp_path, meter, grid, downbeat):
     assert root.findtext("work/work-title") == "Şarkı & <ad>"
     frets = [(int(t.findtext("string")), int(t.findtext("fret"))) for t in root.iter("technical")]
     assert tuple(frets) == tab.positions
+    strings = {  # tel numarası → boş telin perdesi; dizek satırları pesten tize sayılır
+        len(tab.tuning) + 1 - int(s.get("line")): s.findtext("tuning-step")
+        + s.findtext("tuning-octave")
+        for s in root.iterfind(".//staff-details/staff-tuning")
+    }
+    assert [parse_pitch(strings[s]) + f for s, f in frets] == [n.pitch for n in placed]
+
+
+@pytest.mark.parametrize(("low", "change"), [(45, "-1"), (64, None)])
+def test_low_voice_gets_the_octave_clef(tmp_path, low, change):
+    info = grid_info()
+    placed = monophonic(quantize(random_line(info, low=low, high=low + 12)[0], info))
+    path = tmp_path / "a.musicxml"
+    write_musicxml(path, "Vokal", placed, info)
+    found, root = read_musicxml(path, info)
+    assert root.findtext(".//clef/clef-octave-change") == change
+    assert [p for *_, p in found] == [n.pitch for n in placed]  # perdeler duyulduğu gibi kalır
+
+
+def test_measure_starts_match_the_written_measures(tmp_path):
+    path = tmp_path / "a.musicxml"
+    for info in (wobbly_info(), grid_info(downbeat=0), grid_info(beats_per_bar=3)):
+        notes = [Note(t, 0.2, 40, 100) for t in info.measure_starts]
+        write_musicxml(path, "Bas", quantize(notes, info), info, clef="bass")
+        measures = ET.parse(path).getroot().findall("part/measure")
+        assert len(measures) == len(info.measure_starts)
+        assert all(m.find("note/pitch") is not None for m in measures)
 
 
 def test_musicxml_drums_and_empty(tmp_path):

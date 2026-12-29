@@ -5,11 +5,13 @@ from __future__ import annotations
 import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 from pathlib import Path
+from statistics import median
 
 from .grid import BassTab
-from .types import QuantizedNote, SongInfo, spell
+from .types import QuantizedNote, SongInfo, parse_pitch, spell
 
 _CLEFS = {"treble": ("G", "2"), "bass": ("F", "4"), "percussion": ("percussion", None)}
+_MIDDLE_C = 60
 # Uzunluk (otuz ikilik sayısı): (ad, nokta)
 _TYPES = {
     32: ("whole", 0), 24: ("half", 1), 16: ("half", 0), 12: ("quarter", 1), 8: ("quarter", 0),
@@ -39,7 +41,8 @@ def write_musicxml(
     """Notaları ölçülere bölüp yazar; ölçü çizgisini aşan nota bağla sürer.
 
     ``bass`` anahtarında bas gitar geleneğiyle, duyulandan bir oktav yukarı yazılır.
-    ``tab`` verilirse (``notes`` ile aynı sırada) tel ve perde numaraları eklenir.
+    ``treble`` anahtarı pes seste (erkek vokali) sekizlidir: notalar ek çizgilere yığılmaz.
+    ``tab`` verilirse (``notes`` ile aynı sırada) akort, tel ve perde numaraları eklenir.
     """
     if clef not in _CLEFS:
         raise ValueError(f"Bilinmeyen anahtar: {clef}")
@@ -82,7 +85,8 @@ def write_musicxml(
         if pickup and index == 0:
             measure.set("implicit", "yes")
         if index == 0:
-            _attributes(measure, info, per_beat, clef)
+            low = clef == "treble" and notes and median(n.pitch for n in notes) < _MIDDLE_C
+            _attributes(measure, info, per_beat, clef, tab.tuning if tab else (), low)
         for at, size, group, tied_from, tied_to in pieces.get(start, [(start, length, [], 0, 0)]):
             if group:
                 for order, k in enumerate(group):
@@ -171,7 +175,9 @@ def _split(at: int, size: int, bar: int, per_beat: int) -> list[int]:
     return out
 
 
-def _attributes(measure, info: SongInfo, per_beat: int, clef: str) -> None:
+def _attributes(
+    measure, info: SongInfo, per_beat: int, clef: str, tuning: Sequence[str], octave_down: bool
+) -> None:
     attributes = ET.SubElement(measure, "attributes")
     ET.SubElement(attributes, "divisions").text = str(per_beat)
     if clef != "percussion":
@@ -186,6 +192,17 @@ def _attributes(measure, info: SongInfo, per_beat: int, clef: str) -> None:
     ET.SubElement(element, "sign").text = sign
     if line:
         ET.SubElement(element, "line").text = line
+    if octave_down:
+        ET.SubElement(element, "clef-octave-change").text = "-1"
+    if tuning:  # tel numaraları ancak akort bilinince tab olarak çizilebilir
+        details = ET.SubElement(attributes, "staff-details")
+        for line, name in enumerate(tuning, start=1):  # 1: en pes tel
+            letter, alter, octave = spell(parse_pitch(name), 0)
+            string = ET.SubElement(details, "staff-tuning", line=str(line))
+            ET.SubElement(string, "tuning-step").text = letter
+            if alter:
+                ET.SubElement(string, "tuning-alter").text = str(alter)
+            ET.SubElement(string, "tuning-octave").text = str(octave)
     if clef == "bass":
         transpose = ET.SubElement(attributes, "transpose")
         ET.SubElement(transpose, "diatonic").text = "0"
