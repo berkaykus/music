@@ -1,4 +1,4 @@
-"""Nota ağının sınamalardaki yer tutucusu: model indirmez, aynı biçimde çıkış verir.
+"""Nota ve akor ağlarının sınamalardaki yer tutucuları: model indirmez, aynı biçimde çıkış verir.
 
 Amaç doğruluk değil; penceresinden dosyasına bütün akışın gerçek modelsiz çalışabilmesidir.
 """
@@ -33,3 +33,22 @@ def activations(window: np.ndarray) -> tuple[np.ndarray, ...]:
     shape = np.hanning(9)[1:-1]
     onset = np.apply_along_axis(lambda c: np.convolve(c, shape / shape.sum(), "same"), 0, rising)
     return onset.astype(np.float32), np.zeros_like(frame), frame, 0.6 * frame
+
+
+def chord_heads(spectrum: np.ndarray) -> list[np.ndarray]:
+    """Akor ağının altı çıkışı: sesleri en çok duyulan majör ya da minör akor olası sayılır."""
+    # Oktavda 36 bölme, Do1'den başlar; notanın yeri üç bölmenin ortasıdır.
+    chroma = np.roll(spectrum[0], 1, axis=1).reshape(-1, 7, 12, 3).sum(axis=(1, 3))
+    chroma = chroma / np.maximum(np.linalg.norm(chroma, axis=1, keepdims=True), 1e-9)
+    tones = [
+        [(root + step) % 12 for step in (0, third, 7)] for third in (4, 3) for root in range(12)
+    ]
+    match = np.exp(12 * chroma[:, tones].sum(axis=2))
+    sounding = chroma.any(axis=1, keepdims=True)
+    match = np.where(sounding, match / match.sum(axis=1, keepdims=True), 0)
+    none = 1.0 - sounding
+    count = len(chroma)
+    triad = np.hstack([none, match, np.zeros((count, 48))])
+    bass = np.hstack([none, match[:, :12] + match[:, 12:]])
+    plain = [np.eye(size)[np.zeros(count, dtype=int)] for size in (4, 4, 3, 3)]
+    return [part.astype(np.float32) for part in (triad, bass, *plain)]

@@ -203,6 +203,26 @@ diğer kanalının tayf tepelerinden ses sınıfları, bas notalarından kök ve
 katılmaz. Ayrıntısı kuşkulu akor (`sure: false`) çizelgede "?" ile, MusicXML ve MIDI'de sade
 adıyla yazılır. MusicXML'de bas ve vokal `<harmony>`, `notalar.mid` "akor" izi ve işaretler taşır.
 
+**Akor modeli** (`chordnet.py`): Jiang ve ark. (ISMIR 2019) ağının ONNX kopyası, onnxruntime ile
+(audio-separator'ın bağımlılığı) işlemcide çalışır; adresi, sürümü ve özeti `models.py` içindeki
+`CHORD_MODEL`'dedir. Davulsuz ve vokalsiz sesin (bas dahil) sabit Q dönüşümünü okur, 301 akorun log
+olasılığını verir. Yanında yayımlanan küçük JSON tablosu indirilmez, kodda `VOCABULARY` olarak
+durur. `chords.py` önce yalnız kromayla, sonra ağın puanını her duruma ekleyerek iki kez çözer:
+
+- Ağın bilmediği akor (5'li, 6, m6, add9, madd9) en yakın akorun puanını biraz eksiğiyle alır. Ağ bir
+  yere "akor yok" derse orada söz kromanındır.
+- Kromadan okunan sus, add9 ve 6'lı adlar, kök aynı kaldıkça ya da adın güveni 0,8'i geçince korunur;
+  9'lu, eksik (dim, m7b5) ve aug adları kök aynı ve ad kuşkusuzsa korunur.
+- Ton dışı bir üçlü kromada da yoksa akor 5'li yazılır (ağ 5'li akora majör der). Sade ad, ağın
+  majör/minör seçimidir.
+
+Eşlik enerjisinin %70'inden çoğu piyano kanalındaysa ağ kullanılmaz: yalnız piyano çalan kayıtlarda
+sonucu bozdu. onnxruntime, dosya ya da bağlantı yoksa ilk çözüm yazılır, nedeni `warnings` içinde
+söylenir. Kullanılan yöntem `bilgi.txt`'de "Akor yöntemi" satırındadır. Çözülen gitar notalarını
+akor türüne katmak denendi ve alınmadı. İcra edilen akorla uyum arttı; ama kromadan okunan sus, add9
+ve 6'lı adlar korunursa akor kâğıdındaki 7'lilerle uyum, korunmazsa yapay örneklerde add9 ve 6'lı
+adların doğruluğu düştü.
+
 **Gitar ve piyano** (`polyphonic.py`, `crnn.py`) hazır eğitilmiş ağlarla çözülür: ses 16 kHz'e
 indirilir, 10 saniyelik pencerelerden her birinin ortadaki 8 saniyesi kullanılır, ağın başlangıç,
 bitiş, süre ve şiddet eğrilerinden notalar okunur. Ağlar yalnız işlemcide çalışır. Adresler, boyutlar
@@ -210,7 +230,7 @@ ve SHA-256 özetleri `models.py` içindeki `NOTE_MODELS` sözlüğündedir; dosy
 modelleriyle aynı yoldan iner. `.pth` dosyası yalnız `weights_only=True` ve izin verilen türler
 listesiyle açılır. Model inemezse ya da `torch` yoksa diğer partiler yine yazılır, nedeni
 `warnings` içinde söylenir. Ağlar çekirdeklerin yarısını, en çok 4'ünü kullanır; ayırma sürerken
-çekirdeklerin dörtte birine iner. `STEMLAB_BACKEND=fake` iken yerlerine `standin.py` çalışır.
+çekirdeklerin dörtte birine iner. `STEMLAB_BACKEND=fake` iken bu ağların ve akor modelinin yerine `standin.py` çalışır.
 
 Gitar tabı (`fretboard.py`) en az zorlanan parmak konumlarını arar: tel başına bir nota, 0–22. perde,
 basılan perdeler arasında en çok 4 fark. Sığmayan nota tab ve notadan çıkarılır, MIDI'de kalır;

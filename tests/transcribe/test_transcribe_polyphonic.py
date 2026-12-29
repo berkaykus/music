@@ -15,7 +15,7 @@ import soundfile as sf
 from note_cases import FULL, RATE
 from note_synth import render, scores
 
-from stemlab.models import NOTE_MODELS
+from stemlab.models import CHORD_MODEL, NOTE_MODELS
 from stemlab.transcribe import (
     Note,
     SongInfo,
@@ -310,6 +310,33 @@ def test_missing_model_leaves_the_other_parts(folder, tmp_path, monkeypatch):
     text = " ".join(result.warnings)
     assert "Gitar notası yazılmadı. Gitar nota modeli indirilemedi" in text
     assert "internet bağlantısı" in text and "Piyano notası yazılmadı" in text
+    # Akorlar model olmadan da yazılır
+    assert "Akorlar yalnız ses tayfından bulundu. Akor modeli indirilemedi" in text
+    assert result.chords and result.chord_method == "yalnız ses tayfı"
+    assert (tmp_path / "b" / "a - akorlar.txt").is_file()
+
+
+def test_when_the_chord_model_is_used(folder, tmp_path, monkeypatch):
+    def run(name, songs=folder, **options):
+        found = transcribe_folder(songs, tmp_path / name, guitar=False, piano=False, **options)["a"]
+        method = next(r for r in found.summary.splitlines() if r.startswith("Akor yöntemi"))
+        info = (tmp_path / name / "a - bilgi.txt").read_text(encoding="utf-8")
+        assert found.chords and method in info
+        return method.partition(": ")[2]
+
+    assert run("b") == "ses tayfı ile hazır akor modeli birlikte"
+
+    def unwanted(*args, **options):
+        raise AssertionError("akor modeli çalıştırıldı")
+
+    monkeypatch.setattr("stemlab.transcribe.folder.chord_posterior", unwanted)
+    assert run("c", chord_model=False) == "yalnız ses tayfı (akor modeli kapalı)"
+    # Aynı eşlik piyano kanalındayken
+    alone = tmp_path / "piyano"
+    alone.mkdir()
+    (alone / "a - piano.wav").write_bytes((folder / "a - guitar.wav").read_bytes())
+    (alone / "a - bass.wav").write_bytes((folder / "a - bass.wav").read_bytes())
+    assert "piyano ağırlıklı" in run("d", alone)
 
 
 def test_missing_torch(folder, monkeypatch):
@@ -319,11 +346,11 @@ def test_missing_torch(folder, monkeypatch):
         transcribe_guitar(render(strummed(2), FULL), RATE)
 
 
-def test_note_model_addresses():
-    for file in NOTE_MODELS.values():
+def test_model_addresses():
+    for file in (*NOTE_MODELS.values(), CHORD_MODEL):
         assert file.url.startswith("https://") and file.url.endswith(file.name)
         assert "/resolve/main/" not in file.url  # sürümü sabit
-        assert len(file.sha256) == 64 and file.size > 1e7
+        assert len(file.sha256) == 64 and file.size > 9e6
 
 
 def test_safetensors_reader(tmp_path):

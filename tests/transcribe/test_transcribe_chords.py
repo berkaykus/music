@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import itertools
+import threading
 
 import numpy as np
 import pytest
 from chord_cases import RATE, accompaniment, grid, late_changes, recall, sequence
 
-from stemlab.transcribe import Chord, Note, SongInfo, transcribe_chords
+from stemlab.transcribe import Chord, Note, SongInfo, chordnet, transcribe_chords
 from stemlab.transcribe.chordchart import bars_of, chord_chart, chord_notes, frequent_progression
+from stemlab.transcribe.chordnet import FRAME_SECONDS, SIZE, VOCABULARY, chord_posterior
 from stemlab.transcribe.chords import QUALITIES
+from stemlab.transcribe.polyphonic import ModelUnavailable
+from stemlab.types import JobCancelled
 
 librosa = pytest.importorskip("librosa")
 
@@ -123,6 +127,159 @@ def test_simple_detail_merges_to_triads():
     assert all(c.sure for c in found)
     with pytest.raises(ValueError, match="ayrıntı"):
         found_in(truth, 100, detail="orta")
+
+
+# -- hazır akor modeliyle birleştirme ------------------------------------------------------
+
+
+def opinion(truth, bpm, sure=8.0) -> np.ndarray:
+    """Ağın yerine: ``(başlangıç, uzunluk, kök, ağın bildiği tür ya da None)`` için log olasılık."""
+    end = max(t.beat + t.beats for t in truth) + 2
+    out = np.full((int(end * 60 / bpm / FRAME_SECONDS), SIZE), -sure)
+    names = [row[0] for row in VOCABULARY]
+    for item in truth:
+        a, b = (round(at * 60 / bpm / FRAME_SECONDS) for at in (item.beat, item.beat + item.beats))
+        # Sade adın çevrimsiz satırı listenin sonundadır
+        row = len(names) - 1 - names[::-1].index(item.quality) if item.quality != "N" else None
+        out[a:b, 0 if row is None else 1 + 12 * row + item.root] = 0
+    return out - np.log(np.exp(out).sum(axis=1, keepdims=True))
+
+
+def fused(truth, heard, bpm=100, tonic=0, mode="major", **options):
+    audio, notes = accompaniment(truth, bpm, **options)
+    info = grid(truth, bpm, 0.0, tonic, mode)
+    plain = transcribe_chords(audio, RATE, info, notes)
+    return plain, transcribe_chords(audio, RATE, info, notes, posterior=opinion(heard, bpm)), info
+
+
+def test_model_table_is_consistent():
+    heads = chordnet._HEADS
+    assert heads.shape == (SIZE, 6) == (301, 6)
+    assert {row[0] for row in VOCABULARY} <= set(QUALITIES)
+    # Si bemol minör 7 / bas La bemol değil, kök: üçlü 13 + 10, bas 1 + 10, 7'li sınıfı 2
+    at = 1 + 12 * [row[0] for row in VOCABULARY].index("m7") + 10
+    assert heads[at].tolist() == [23, 11, 2, 0, 0, 0]
+    assert (heads[1:, :2] >= 1).all() and heads[:, 0].max() < 73 and heads[:, 1].max() == 12
+
+
+def test_posterior_from_the_stand_in():
+    truth = sequence(POP)
+    audio, _ = accompaniment(truth, 100)
+    calls = []
+    found = chord_posterior(audio, RATE, progress=lambda: calls.append(1))
+    assert found.shape == (int(len(audio) / RATE / FRAME_SECONDS) + 1, SIZE) and calls == [1]
+    assert np.exp(found).sum(axis=1) == pytest.approx(1)
+    middle = [round((t.beat + 2) * 0.6 / FRAME_SECONDS) for t in truth]
+    assert [(k - 1) % 12 for k in found[middle].argmax(axis=1)] == [t.root for t in truth]
+
+
+def test_long_recordings_are_read_in_equal_parts(monkeypatch):
+    truth = sequence(POP)
+    audio, _ = accompaniment(truth, 100)
+    whole, calls = chord_posterior(audio, RATE), []
+    monkeypatch.setattr(chordnet, "_WINDOW", len(whole) // 3 + 1)
+    monkeypatch.setattr(chordnet, "_MARGIN", 20)
+    parts = chord_posterior(audio, RATE, progress=lambda: calls.append(1))
+    assert len(calls) == 3 and np.allclose(parts, whole)
+
+
+def test_model_does_not_spoil_clear_triads():
+    """Ağla kroma aynı şeyi diyorsa sonuç bozulmaz; açıkça duyulanı yanlış öneri değiştiremez."""
+    truth = sequence(POP)
+    _, found, _ = fused(truth, truth)
+    assert recall(found, truth, 100)["exact"] >= 0.95
+    assert late_changes(found, truth, 100) == (0, 0, len(truth) - 1)
+    wrong = sequence([((root + 1) % 12, quality) for root, quality in POP])
+    _, found, _ = fused(truth, wrong)
+    assert recall(found, truth, 100)["root"] >= 0.95, found
+
+
+@pytest.mark.parametrize("quality", ["sus2", "sus4", "7sus4", "add9", "6"])
+def test_model_does_not_erase_colours(quality):
+    """Ağ bu akorların yerine düz majör dese de kromadan okunan ad kalır."""
+    truth = sequence([(root, quality) for root in ROOTS])
+    heard = sequence([(root, "maj") for root in ROOTS])
+    plain, found, _ = fused(truth, heard)
+    before, after = recall(plain, truth, 100)["exact"], recall(found, truth, 100)["exact"]
+    assert before >= 0.95 and after >= before, found
+    # Sade adda ağın üçlüsü yazılır; ton dışıysa (Do majörde Re ve La) tondaki üçlü.
+    sus = "sus" in quality
+    assert all(c.base == ("min" if sus and c.root in (2, 9) else "maj") for c in found if c.sure)
+
+
+def test_suspended_dominant_in_minor_stays_major():
+    truth = sequence([(2, "min"), (9, "sus4"), (9, "maj"), (2, "min")])
+    heard = sequence([(2, "min"), (9, "maj"), (9, "maj"), (2, "min")])
+    _, found, info = fused(truth, heard, 100, 2, "minor")
+    assert [c.name(info) for c in found[:4]] == ["Rem", "Lasus4", "La", "Rem"]
+    assert found[1].simple().name(info) == "La"
+
+
+def test_power_chords_do_not_become_major():
+    """Ağ 5'li akora majör der; ton dışı ve duyulmayan üçlü ne ayrıntılı ne sade ada yazılır."""
+    truth = sequence([(4, "5"), (9, "5"), (2, "5"), (4, "5")])
+    heard = sequence([(root, "maj") for root in (4, 9, 2, 4)])
+    _, found, info = fused(truth, heard, 120, 4, "minor", drive=6.0)
+    assert recall(found, truth, 120)["exact"] >= 0.95, found
+    assert [c.simple().name(info) for c in found[:3]] == ["Mi5", "La5", "Re"]  # Fa# tondadır
+    assert all(c.sure for c in found if c.quality == "5")
+
+
+def test_model_cannot_silence_a_playing_part():
+    truth = sequence(POP)
+    plain, found, _ = fused(truth, [truth[0].__class__(0, 32, 0, "N")])
+    assert [(c.root, c.quality) for c in found] == [(c.root, c.quality) for c in plain]
+
+
+def test_missing_chord_model(tmp_path, monkeypatch):
+    requests = pytest.importorskip("requests")
+    audio, _ = accompaniment(sequence([(0, "maj")]), 100)
+    monkeypatch.setenv("STEMLAB_BACKEND", "audio-separator")
+    monkeypatch.setenv("STEMLAB_MODELS", str(tmp_path))
+    with monkeypatch.context() as patch:
+        patch.setattr(chordnet.importlib.util, "find_spec", lambda name: None)
+        with pytest.raises(ModelUnavailable, match="onnxruntime"):
+            chord_posterior(audio, RATE)
+
+    def offline(*args, **options):
+        raise requests.ConnectionError("yok")
+
+    pytest.importorskip("onnxruntime")
+    monkeypatch.setattr(requests, "get", offline)
+    with pytest.raises(ModelUnavailable, match="internet"):
+        chord_posterior(audio, RATE)
+    monkeypatch.setattr(chordnet, "fetch", lambda *args: tmp_path / "bozuk.onnx")
+    (tmp_path / "bozuk.onnx").write_bytes(b"bozuk")
+    with pytest.raises(ModelUnavailable, match="silip"):
+        chord_posterior(audio, RATE)
+
+
+def test_broken_network_and_cancel(monkeypatch):
+    audio, _ = accompaniment(sequence([(0, "maj")]), 100)
+
+    def broken(spectrum):
+        raise MemoryError
+
+    monkeypatch.setattr(chordnet, "_load", lambda *args: broken)
+    with pytest.raises(ModelUnavailable, match="MemoryError"):
+        chord_posterior(audio, RATE)
+    stop = threading.Event()
+    stop.set()
+    with pytest.raises(JobCancelled):
+        chord_posterior(audio, RATE, cancel=stop)
+
+
+@pytest.mark.slow
+def test_real_chord_model():
+    pytest.importorskip("onnxruntime")
+    truth = sequence(POP)
+    audio, notes = accompaniment(truth, 100)
+    posterior = chord_posterior(audio, RATE)
+    found = transcribe_chords(audio, RATE, grid(truth, 100), notes, posterior=posterior)
+    assert recall(found, truth, 100)["exact"] >= 0.95, found
+    middle = [round((t.beat + 2) * 0.6 / FRAME_SECONDS) for t in truth]
+    heard = [(k - 1) % 12 for k in posterior[middle].argmax(axis=1)]
+    assert sum(a == t.root for a, t in zip(heard, truth, strict=True)) >= 7, heard
 
 
 # -- adlar ve yazım ------------------------------------------------------------------------

@@ -13,6 +13,7 @@ import numpy as np
 from ..types import MAIN_STEMS, SUBSTEM_PARENTS
 from .chordchart import chord_chart, chord_notes, durations
 from .chordchart import written as chords_written
+from .chordnet import chord_posterior
 from .chords import DETAILS, NAMINGS, Chord, transcribe_chords
 from .drums import PIECES, transcribe_drum_mix, transcribe_drums
 from .fretboard import DROP_D, STANDARD_GUITAR, guitar_tab
@@ -42,6 +43,10 @@ _WEAK_DRUMS_DB = -15.0  # bundan zayıf davul çoğunlukla sızıntıdır; tempo
 _LOOSE_FIT = 0.75
 _FAINT_DB = -30.0  # karışımın bu kadar altındaki kanal, ayırma artığı sayılır
 _QUIET_DB = -28.0  # RMS'i bunun altındaki gitar ya da piyanonun notaları az güvenilirdir
+# Eşlik enerjisinin bundan çoğu piyano kanalındaysa akor modeli kullanılmaz: tek başına çalan
+# piyanoda (IDMT kayıtları) 7'li akorları bozuyor. Piyanosu bu paydan çok olan 9 yapay grup
+# kaydında (AAM) modelin katkısı zaten binde birkaçtı, yani vazgeçilen bir kazanç yok.
+_PIANO_SHARE = 0.7
 # Çok sesli kanallar: bölüm adı → kanal
 POLYPHONIC = {"gitar": "guitar", "piyano": "piano"}
 
@@ -61,6 +66,7 @@ class _Settings:
     raw_timing: bool = False
     chord_names: str = "tr"
     chord_detail: str = "ayrıntılı"
+    chord_model: bool = True
     guitar: bool = True
     piano: bool = True
     fewer_notes: bool = False
@@ -76,6 +82,7 @@ class Transcription:
     files: list[Path] = field(default_factory=list)
     summary: str = ""
     chords: list[Chord] = field(default_factory=list)
+    chord_method: str = ""  # akorların neyle bulunduğu; akor aranmadıysa boş
 
 
 def find_songs(folder: Path) -> dict[str, dict[str, Path]]:
@@ -99,11 +106,13 @@ def transcribe_folder(
     guitar: bool = True,
     piano: bool = True,
     fewer_notes: bool = False,
+    chord_model: bool = True,
 ) -> dict[str, Transcription]:
     """Klasördeki her şarkının notalarını ``out_dir`` içine yazar.
 
     ``guitar`` ve ``piano`` kanal varsa çıkarılır; ağır çalışırlar ve ilk kullanımda model
-    indirirler. ``fewer_notes`` bu ikisinde kuşkulu notaları eler.
+    indirirler. ``fewer_notes`` bu ikisinde kuşkulu notaları eler. ``chord_model=False`` hazır
+    akor ağını kullanmaz (o da ilk kullanımda iner; inemezse akorlar yine yazılır).
     """
     if chord_names not in NAMINGS or chord_detail not in DETAILS:
         raise ValueError(f"Bilinmeyen akor yazımı: {chord_names}, {chord_detail}")
@@ -114,7 +123,7 @@ def transcribe_folder(
         raise ValueError(f"Klasörde '<şarkı> - <kanal>.wav/.flac' adlı kanal dosyası yok: {folder}")
     out_dir.mkdir(parents=True, exist_ok=True)
     settings = _Settings(
-        grid, raw_timing, chord_names, chord_detail, guitar, piano, fewer_notes
+        grid, raw_timing, chord_names, chord_detail, chord_model, guitar, piano, fewer_notes
     )  # fmt: skip
     return {
         song: _transcribe_song(song, stems, out_dir, settings, progress)
@@ -134,8 +143,9 @@ def transcribe_stems(
 ) -> Transcription:
     """``transcribe_folder``'ın tek şarkılık hâli: kanal dosyaları ``{kanal: yol}`` verilir.
 
-    ``threads`` gitar ve piyanoda her pencereden önce sorulur: kullanılacak çekirdek sayısı.
-    ``cancel`` bu aşamaları ve model indirmeyi hemen durdurur (``JobCancelled``).
+    ``threads`` akor modelinden ve gitar ile piyanoda her pencereden önce sorulur: kullanılacak
+    çekirdek sayısı. ``cancel`` gitar ve piyanoyu, bir de model indirmeyi hemen durdurur
+    (``JobCancelled``).
     """
     out_dir.mkdir(parents=True, exist_ok=True)
     settings = _Settings(guitar=guitar, piano=piano, threads=threads, cancel=cancel)
@@ -188,12 +198,14 @@ def _transcribe_song(
     if harmony is None or is_silent(harmony) or "bas" not in notes:
         harmony = loader.total(lambda family: family not in apart)
     chords: list[Chord] = []
+    chord_method = ""
     if harmony is None or is_silent(harmony) or _loudness(harmony) <= reference + _FAINT_DB:
         warnings.append("Bas, gitar, piyano ya da diğer kanalında ses yok; akor yazılmadı.")
     else:
         progress(f"{song}: akorlar")
+        posterior, chord_method = _chord_model(song, loader, harmony, settings, progress, warnings)
         chords = transcribe_chords(
-            harmony, loader.rate, info, notes.get("bas"), settings.chord_detail
+            harmony, loader.rate, info, notes.get("bas"), settings.chord_detail, posterior
         )
     del harmony
 
@@ -250,9 +262,42 @@ def _transcribe_song(
     notes = {name: found for name, found in notes.items() if found}
     if not notes:
         warnings.append("Nota çıkarılabilecek kanal bulunamadı.")
-    result = Transcription(info, notes, warnings, chords=chords)
+    result = Transcription(info, notes, warnings, chords=chords, chord_method=chord_method)
     _write(result, song, out_dir, settings)
     return result
+
+
+def _chord_model(
+    song: str,
+    loader: _Loader,
+    harmony: np.ndarray,
+    settings: _Settings,
+    progress: Progress,
+    warnings: list[str],
+) -> tuple[np.ndarray | None, str]:
+    """Akor ağının sonucu (kullanılmıyorsa ``None``) ve özete yazılacak yöntem."""
+    alone = "yalnız ses tayfı"
+    if not settings.chord_model:
+        return None, f"{alone} (akor modeli kapalı)"
+    if "piano" in loader.stems:
+        share = _energy(loader.read("piano")) / max(_energy(harmony), 1e-12)
+        if share > _PIANO_SHARE:
+            return None, f"{alone} (piyano ağırlıklı şarkıda akor modeli kullanılmaz)"
+    # Ağ, bası da içeren kayıtlarla eğitilmiştir.
+    whole = loader.total(lambda family: family not in {"drums", "vocals"})
+    try:
+        posterior = chord_posterior(
+            whole, loader.rate, notify=_downloading(song, progress), cancel=settings.cancel,
+            threads=settings.threads, progress=lambda: progress(f"{song}: akorlar"),
+        )  # fmt: skip
+    except ModelUnavailable as exc:
+        warnings.append(f"Akorlar yalnız ses tayfından bulundu. {exc}")
+        return None, alone
+    return posterior, "ses tayfı ile hazır akor modeli birlikte"
+
+
+def _downloading(song: str, progress: Progress) -> Callable[[str], None]:
+    return lambda text: progress(f"{song}: {text[0].lower()}{text[1:]}")
 
 
 def _polyphonic(
@@ -266,13 +311,9 @@ def _polyphonic(
 ) -> list[Note]:
     message = f"{song}: {part}"
     progress(message)
-
-    def downloading(text: str) -> None:
-        progress(f"{song}: {text[0].lower()}{text[1:]}")
-
     transcribe = transcribe_guitar if part == "gitar" else transcribe_piano
     return transcribe(
-        audio, rate, info.tuning_cents, settings.fewer_notes, notify=downloading,
+        audio, rate, info.tuning_cents, settings.fewer_notes, notify=_downloading(song, progress),
         progress=lambda fraction: progress(message, fraction), threads=settings.threads,
         cancel=settings.cancel,
     )  # fmt: skip
@@ -326,7 +367,11 @@ def _loudness(audio: np.ndarray) -> float:
 
 
 def _rms_db(audio: np.ndarray) -> float:
-    return float(10 * np.log10(np.square(audio, dtype=np.float64).mean() + 1e-12))
+    return float(10 * np.log10(_energy(audio) + 1e-12))
+
+
+def _energy(audio: np.ndarray) -> float:
+    return float(np.square(audio, dtype=np.float64).mean())
 
 
 def _piece_plays(audio: np.ndarray, reference_db: float) -> bool:
@@ -564,5 +609,6 @@ def _summary(song: str, result: Transcription, written, chord_names: str) -> str
         total = durations(result.chords, info, chord_names)
         text = ", ".join(f"{name} {seconds:.0f} sn" for name, seconds in total if seconds >= 0.5)
         lines.append(f"{'Akorlar':<15}: {text}")
+        lines.append(f"{'Akor yöntemi':<15}: {result.chord_method}")
     lines += [f"Not: {message}" for message in result.warnings]
     return "\n".join(lines)

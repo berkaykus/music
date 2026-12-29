@@ -14,6 +14,7 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
+from .chordnet import FRAME_SECONDS, VOCABULARY
 from .song import CHROMA_SECONDS, note_activity
 from .types import Note, SongInfo, spell
 
@@ -80,6 +81,25 @@ _TRUST_POWER = 0.6
 _BLIP = 0.3  # sade güveni bundan düşük tek vuruşluk akor öncekine katılır
 _FLOOR_DB = (-42.0, -30.0)  # şarkının yüksek yerlerine göre: susku … tam ağırlık
 
+# Hazır ağ (``chordnet.py``) ile birleştirme; değerler GuitarSet'in 00-02 çalgıcılarında seçildi.
+_MODEL_WEIGHT = 0.12
+_MODEL_FLOOR = -8.0  # en olası akora göre log olasılık; tek vuruş bütün şarkıyı belirlemesin
+# Ağın bilmediği akor, bildiği en yakın akorun puanını bu kadar eksiğiyle alır.
+_BORROWED: dict[str, tuple[tuple[str, float], ...]] = {
+    "5": (("maj", 0.7), ("min", 0.7)),
+    "6": (("maj", 1.0),),
+    "m6": (("min", 1.0),),
+    "add9": (("maj", 1.0),),
+    "madd9": (("min", 1.0),),
+}
+# Kökü iki yöntemde aynı çıkan bu türlerde kromadan okunan ad, güveni en az bu kadarsa kalır.
+# İlk satırın türleri (0), kök ayrı çıksa da güven ``_KEPT_ELSEWHERE`` olunca kalır.
+_KEPT = {
+    **dict.fromkeys(("sus4", "sus2", "7sus4", "add9", "madd9", "6", "m6"), 0.0),
+    **dict.fromkeys(("9", "maj9", "m9", "dim", "dim7", "m7b5", "aug"), SURE),
+}
+_KEPT_ELSEWHERE = 0.8
+
 
 @dataclass(frozen=True)
 class Chord:
@@ -101,8 +121,8 @@ class Chord:
 
     @property
     def sure(self) -> bool:
-        """Ayrıntılı ad kuşkusuz mu; sade adla aynıysa sorulacak ayrıntı yoktur."""
-        return self.quality == self.base or self.detail_confidence >= SURE
+        """Ayrıntılı ad kuşkusuz mu; sade adda ve 5'li akorda sorulacak ayrıntı yoktur."""
+        return self.quality in (self.base, "5") or self.detail_confidence >= SURE
 
     @property
     def tones(self) -> tuple[int, ...]:
@@ -173,18 +193,21 @@ def transcribe_chords(
     info: SongInfo,
     bass_notes: Sequence[Note] | None = None,
     detail: str = "ayrıntılı",
+    posterior: np.ndarray | None = None,
 ) -> list[Chord]:
     """Şarkının başından sonuna akorlar; akor bulunmayan yerler ``root=None`` parçalarıdır.
 
     ``harmony_audio`` davulsuz ve vokalsiz karışımdır: vokal ezgisi akora renk sesi katmasın.
     ``bass_notes`` veriliyorsa bas kanalı da katılmaz, kök ve çevrim notalardan okunur (bas
     sesinin 5. harmoniği 5'li akoru majör gösterir); yoksa karışımın pes seslerine bakılır.
-    ``detail="basit"`` yalnız majör, minör ve 5'li akor bırakır.
+    ``detail="basit"`` yalnız majör, minör ve 5'li akor bırakır. ``posterior``, aynı sesten
+    hesaplanmış ``chordnet.chord_posterior`` sonucudur; verilirse kromayla birleştirilir.
     """
     if detail not in DETAILS:
         raise ValueError(f"Akor ayrıntısı 'ayrıntılı' ya da 'basit' olmalı: {detail}")
     activity = note_activity(harmony_audio, sample_rate, info.tuning_cents)
-    chords = chords_from_activity(activity, info, bass_notes, len(harmony_audio) / sample_rate)
+    duration = len(harmony_audio) / sample_rate
+    chords = chords_from_activity(activity, info, bass_notes, duration, posterior)
     return simplify(chords) if detail == "basit" else chords
 
 
@@ -194,7 +217,11 @@ def simplify(chords: Sequence[Chord]) -> list[Chord]:
 
 
 def chords_from_activity(
-    activity: np.ndarray, info: SongInfo, bass_notes: Sequence[Note] | None, duration: float
+    activity: np.ndarray,
+    info: SongInfo,
+    bass_notes: Sequence[Note] | None,
+    duration: float,
+    posterior: np.ndarray | None = None,
 ) -> list[Chord]:
     beats = np.asarray(info.beats)
     count = max(1, int(np.sum(beats[:-1] < duration - 0.05)))
@@ -204,9 +231,16 @@ def chords_from_activity(
     if bass_notes:
         chroma = np.maximum(chroma, _BASS_TONE * bass)
         chroma /= np.maximum(np.linalg.norm(chroma, axis=1, keepdims=True), 1e-9)
-    found = _decode(chroma, bass, level, beats, info)
-    parts = [_describe(chroma, bass, level, a, b, state, info) for a, b, state in found]
-    return _place(merge(_settle(merge(parts), beats)), info, duration)
+    parts = _parts(chroma, bass, level, beats, info)
+    if posterior is not None:
+        parts = _fused(parts, chroma, bass, level, beats, info, model_scores(posterior, beats))
+    return _place(parts, info, duration)
+
+
+def _parts(chroma, bass, level, beats, info: SongInfo, scores=None) -> list[Chord]:
+    found = _decode(chroma, bass, level, beats, info, scores)
+    parts = [_describe(chroma, bass, level, a, b, state, info, scores) for a, b, state in found]
+    return merge(_settle(merge(parts), beats))
 
 
 # -- vuruş başına veriler ---------------------------------------------------------------
@@ -289,8 +323,11 @@ def _fit(chroma: np.ndarray, bass: np.ndarray) -> np.ndarray:
     return (centred / size) @ _TONES.T + _BASS_WEIGHT * bass @ _LOWS.T
 
 
-def _decode(chroma, bass, level, beats, info: SongInfo) -> list[tuple[int, int, int]]:
-    """``(ilk vuruş, son vuruş, durum)``; durum ``len(_STATES)`` ise akor yoktur."""
+def _decode(chroma, bass, level, beats, info, scores=None) -> list[tuple[int, int, int]]:
+    """``(ilk vuruş, son vuruş, durum)``; durum ``len(_STATES)`` ise akor yoktur.
+
+    ``scores``: ağın her vuruş ve durum için puanı (``model_scores``).
+    """
     count = len(chroma)
     # Süre saniyeyle tartılır: tempo yarım ya da iki kat okunsa da sonuç aynı kalsın.
     weight = np.clip(np.diff(beats), 0.1, 1.2) / 0.5
@@ -308,6 +345,9 @@ def _decode(chroma, bass, level, beats, info: SongInfo) -> list[tuple[int, int, 
 
     single = _fit(chroma, bass) * (weight * level)[:, None]
     single_sum = np.vstack([np.zeros(len(_STATES)), np.cumsum(single, axis=0)])
+    if scores is not None:
+        extra = _MODEL_WEIGHT * scores * (weight * level)[:, None]
+        extra_sum = np.vstack([np.zeros(scores.shape[1]), np.cumsum(extra, axis=0)])
 
     states = len(_STATES) + 1
     best = np.full((count + 1, states), -np.inf)
@@ -322,6 +362,8 @@ def _decode(chroma, bass, level, beats, info: SongInfo) -> list[tuple[int, int, 
         each = single_sum[end] - single_sum[starts]
         gain[:, :-1] = (_WHOLE * fit + prior) * voiced + (1 - _WHOLE) * each
         gain[:, -1] = _NOTHING * voiced[:, 0] + (quiet[end] - quiet[starts])
+        if scores is not None:
+            gain += extra_sum[end] - extra_sum[starts]
         # Aynı durum bedelsiz sürer; değişim, en iyi önceki durumdan bedelle yapılır.
         leader = best[starts].argmax(axis=1)
         price = np.where(starts > 0, change[starts], 0)[:, None]
@@ -355,16 +397,104 @@ def _decode(chroma, bass, level, beats, info: SongInfo) -> list[tuple[int, int, 
     return out[::-1]
 
 
+# -- hazır ağla birleştirme ----------------------------------------------------------------
+
+
+def model_scores(posterior: np.ndarray, beats: np.ndarray) -> np.ndarray:
+    """``(vuruş, durum + 1)``: ağın puanı, en olası akorunki 0; son sütun "akor yok"tur."""
+    edges = np.clip(np.round(np.asarray(beats) / FRAME_SECONDS).astype(int), 0, len(posterior))
+    last = len(posterior) - 1
+    mean = np.stack([posterior[min(a, last) : max(b, min(a, last) + 1)].mean(axis=0)
+                     for a, b in itertools.pairwise(edges)])  # fmt: skip
+    classes = mean[:, 1:].reshape(len(mean), -1, 12)
+    known = {name: np.max([classes[:, k] for k, row in enumerate(VOCABULARY) if row[0] == name], 0)
+             for name in {row[0] for row in VOCABULARY}}  # fmt: skip
+    columns = [
+        known[name] if name in known
+        else np.max([known[near] - cost for near, cost in _BORROWED[name]], axis=0)
+        for name in _NAMES
+    ]  # fmt: skip
+    scores = np.column_stack([*columns, mean[:, 0]])
+    scores = np.clip(scores - scores[:, :-1].max(axis=1, keepdims=True), _MODEL_FLOOR, 0)
+    # Ağ, tellere vurarak çalınan (funk) gitarda bütün parçaya "akor yok" diyebiliyor. Böyle
+    # yerde ağın sözü geçmez, akor olup olmadığına kromadan karar verilir.
+    return scores * (1 - np.exp(mean[:, :1]))
+
+
+def _fused(plain: Sequence[Chord], chroma, bass, level, beats, info, scores) -> list[Chord]:
+    """Ağın puanlarıyla yeniden bulunan akorlar; ``plain`` yalnız kromadan bulunanlardır."""
+    before = [chord for chord in plain for _ in range(chord.beats)]
+    parts = _parts(chroma, bass, level, beats, info, scores)
+    return merge([
+        _with_model_third(part, before[part.beat : part.beat + part.beats], scores, info)
+        for part in _with_kept_colours(before, parts)
+    ])  # fmt: skip
+
+
+def _with_kept_colours(before: Sequence[Chord], parts: Sequence[Chord]) -> list[Chord]:
+    """Ağın bilmediği ya da seyrek gördüğü türlerde kromadan okunan ad ağın önerisine yeğlenir."""
+    out: list[Chord] = []
+    last: Chord | None = None
+    after = (part for part in parts for _ in range(part.beats))
+    for beat, (old, new) in enumerate(zip(before, after, strict=True)):
+        needed = _KEPT.get(old.quality)
+        if old.root != new.root and needed is not None:
+            needed = _KEPT_ELSEWHERE if needed == 0 else None
+        chosen = old if needed is not None and old.detail_confidence >= needed else new
+        if chosen is last:
+            out[-1] = replace(out[-1], beats=out[-1].beats + 1)
+        else:
+            out.append(replace(chosen, beat=beat, beats=1))
+        last = chosen
+    return out
+
+
+def _with_model_third(part: Chord, before: Sequence[Chord], scores, info: SongInfo) -> Chord:
+    """Sade adı ağın majör/minör seçimine göre yazar; dayanaksız üçlüyü 5'li akora çevirir.
+
+    Ağ 5'li akoru tanımaz, majör ya da minör sayar. Bu yüzden ton dışı bir üçlü, aynı yerin
+    yarısında kromada da görülmüyorsa yazılmaz; sus akorun sade adında öbür üçlü denenir.
+    """
+    if part.root is None:
+        return part
+    mean = scores[part.beat : part.beat + part.beats].mean(axis=0)
+    best = {base: max(mean[k] for k, (root, name) in enumerate(_STATES)
+                      if root == part.root and QUALITIES[name].base == base)
+            for base in ("maj", "min")}  # fmt: skip
+
+    def unfounded(base: str) -> bool:
+        third = (part.root + QUALITIES[base].steps[1]) % 12
+        heard = sum(chord.root == part.root and third in chord.tones for chord in before)
+        return third not in info.scale and heard < 0.5 * len(before)
+
+    quality = part.quality
+    if quality in best and unfounded(quality):
+        quality = "5"
+    base = QUALITIES[quality].base
+    if base not in best:  # sus ve 5'li akorun üçlüsü yoktur
+        base = max(best, key=best.get)
+        # Minör tonda 5. derecenin majör olması (Rem'de Lasus4 → La) olağandır.
+        dominant = info.mode == "minor" and (part.root - info.tonic) % 12 == 7 and base == "maj"
+        if quality == "5" and unfounded(base):
+            base = "5"
+        elif quality != "5" and unfounded(base) and not dominant:
+            other = "min" if base == "maj" else "maj"
+            base = base if unfounded(other) else other
+    return replace(part, base=base, quality=quality)
+
+
 # -- parçanın adı ------------------------------------------------------------------------
 
 
-def _describe(chroma, bass, level, a: int, b: int, state: int, info: SongInfo) -> Chord:
+def _describe(chroma, bass, level, a: int, b: int, state: int, info, scores=None) -> Chord:
     empty = Chord(0, 0, None, beat=a, beats=b - a)
     if state == len(_STATES):
         return empty
     root, name = _STATES[state]
     weight = level[a:b, None]
     fit = _fit((chroma[a:b] * weight).sum(axis=0), bass[a:b].mean(axis=0)) + _prior(info)
+    if scores is not None:
+        fit += _MODEL_WEIGHT * scores[a:b, :-1].mean(axis=0)
     base = QUALITIES[name].base or _third(fit, root, info)
     same = np.array([(r, QUALITIES[q].base or base) == (root, base) for r, q in _STATES])
     own = np.arange(len(_STATES)) == state

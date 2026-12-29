@@ -57,13 +57,13 @@ _KNOWN = (*MAIN_STEMS, *SUBSTEM_PARENTS)
 # Motorun aşama iletisinin ilk sözcüğü → gösterilen metin ve süre payı (4 dakikalık şarkıda
 # ölçüldü). İlk beş aşamanın toplamı 1'dir; gitar ve piyano ağları çok daha uzun sürer.
 _STAGES = {
-    "ton": ("Ton, tempo ve ölçü bulunuyor", 0.55),
-    "bas": ("Bas notaları yazılıyor", 0.12),
-    "akorlar": ("Akorlar bulunuyor", 0.05),
+    "ton": ("Ton, tempo ve ölçü bulunuyor", 0.28),
+    "bas": ("Bas notaları yazılıyor", 0.09),
+    "akorlar": ("Akorlar bulunuyor", 0.41),
     "vokal": ("Vokal notaları yazılıyor", 0.10),
-    "davul": ("Davul notaları yazılıyor", 0.18),
-    "gitar": ("Gitar notaları yazılıyor", 4.5),
-    "piyano": ("Piyano notaları yazılıyor", 4.5),
+    "davul": ("Davul notaları yazılıyor", 0.12),
+    "gitar": ("Gitar notaları yazılıyor", 3.1),
+    "piyano": ("Piyano notaları yazılıyor", 3.1),
 }
 _DOWNLOADING = "model indiriliyor"
 # Motor komut satırı seçeneğini söyler; pencerede karşılığı olan ayar yazılır.
@@ -124,7 +124,7 @@ class NotesManager:
         self._idle = threading.Condition(self._lock)
         self._stopping = False
         # Bir saniyelik sesin ilk beş aşamadaki işlenme süresi; her üretimde güncellenir
-        self._pace = 0.07
+        self._pace = 0.10
 
     # -- yaşam döngüsü ----------------------------------------------------------
     def stop(self, timeout: float = 5.0) -> None:

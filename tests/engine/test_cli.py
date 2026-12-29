@@ -120,12 +120,14 @@ def test_transcribe(tmp_path, capsys):
     printed = capsys.readouterr().out
     assert "La minör" in printed
     assert "32 nota" in printed
-    options = ["--chords", "simple", "--chord-names", "en"]
+    assert "hazır akor modeli birlikte" in printed
+    options = ["--chords", "simple", "--chord-names", "en", "--no-chord-model"]
     assert cli.main([*command[:3], str(tmp_path / "sade"), *options]) == 0
     chart = (tmp_path / "sade" / "şarkı - akorlar.txt").read_text("utf-8")
-    assert not re.search(
-        r"sus|dim|aug|add|[679]|La|Re|Mi", chart.partition("Akorlar: ")[2].split("\n")[0]
-    ), chart
+    chords = chart.partition("Akorlar: ")[2].split("\n")[0]
+    chords = re.sub(r" \d+ sn", "", chords)  # süreler akor adı sanılmasın
+    assert chords and not re.search(r"sus|dim|aug|add|[679]|La|Re|Mi", chords), chart
+    assert "akor modeli kapalı" in (tmp_path / "sade" / "şarkı - bilgi.txt").read_text("utf-8")
     assert cli.main(["transcribe", str(tmp_path / "yok"), "-o", str(out)]) == 1
     assert "Klasör bulunamadı" in capsys.readouterr().err
 

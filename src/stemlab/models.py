@@ -179,3 +179,13 @@ NOTE_MODELS: dict[str, ModelFile] = {
         "a7fe08f27c6257faad8ceb95eb212832826abcb975ee48aafb1590775f974a43",
     ),
 }
+
+# Akor ağı (``transcribe/chordnet.py``): Jiang ve ark., ISMIR 2019; özgün kod ve ağırlıklar MIT
+# lisanslıdır. Bu dosya üçüncü bir kişinin ONNX'e çevirdiği hâlidir, o da MIT olarak yayımlıyor.
+CHORD_MODEL = ModelFile(
+    "chords_lvc.onnx",
+    "https://huggingface.co/d0d0d9/prisjam-models/resolve/"
+    "14b8f423144594e62d1a6c422321a8775f1b3db1/chords_lvc.onnx",
+    9449912,
+    "71f178e0e51aca5dd0771a4f3be31db7ccea81b8916b572b5e906b7540184112",
+)

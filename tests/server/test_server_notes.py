@@ -203,7 +203,7 @@ def test_start_is_idempotent_while_running(client, fake):
     start(client, job)
     wait_for(lambda: "Bas" in client.get(url(job)).json()["message"])
     found = start(client, job)
-    assert found["state"] == "running" and 0.05 < found["progress"] < 1
+    assert found["state"] == "running" and 0.03 < found["progress"] < 1
     assert client.app.state.is_busy() is True
     fake.gate.set()
     assert settled(client, job)["state"] == "ready"
@@ -411,7 +411,7 @@ def test_progress_covers_the_long_stages(client, fake):
     texts, values = zip(*seen, strict=True)
     assert texts[2] == "Model indiriliyor (%20, 99 MB)…"
     assert texts[3:] == ("Gitar notaları yazılıyor", "Piyano notaları yazılıyor")
-    assert list(values) == sorted(values) and values[2:] == (0.1, 0.33, 0.78)
+    assert list(values) == sorted(values) and values[2:] == (0.14, 0.35, 0.78)
 
 
 def test_guitar_and_piano_are_optional(client, fake):

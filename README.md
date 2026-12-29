@@ -109,9 +109,13 @@ için güvence değildir. Stüdyo ile Dengeli arasındaki fark küçüktür (0,1
   tona kadar sapabilir; tek bas notalarında bu görülmez. Vokalde ses rengi korunur
   (kapatılabilir).
 - **Akorlar** bir taslaktır. Ayarda kullanılmayan 90 gitar kaydında (GuitarSet, tek mikrofon) kök
-  sürenin %69'unda doğru çıktı. Ayrıntılı ad (7'li, sus, 9'lu…) daha az güvenilirdir: program emin
-  olduğunda bile icra edilen akorla birebir tutması %40 dolayındaydı; emin olmadığını "?" ile
-  gösterir. Bozulmuş gitarda, riflerde ve makam müziğinde akorlar yanıltıcı olabilir.
+  sürenin %77'sinde, majör/minör adı şarkının akor kâğıdına göre %75'inde doğru çıktı. Program sesin
+  tayfından okuduğunu hazır bir akor modelinin (9 MB, ilk kullanımda iner) görüşüyle birleştirir;
+  yalnız tayfla bu oranlar %69 ve %57'dir. Ayrıntılı ad (7'li, sus, 9'lu…) daha az güvenilirdir:
+  program emin olduğunda bile icra edilen akorla birebir tutması %50 dolayındaydı; emin olmadığını
+  "?" ile gösterir. Bozulmuş gitarda, riflerde ve makam müziğinde akorlar yanıltıcı olabilir.
+  Model piyano ağırlıklı şarkıda kullanılmaz; inemezse akorlar yalnız tayftan yazılır. Hangi
+  yöntemin kullanıldığı `bilgi.txt` dosyasında yazar; `--no-chord-model` modeli kapatır.
 - **Gitar ve piyano notası** da taslaktır. Doğru notaların yaklaşık onda biri kaçar, yazılanların
   temiz gitarda yaklaşık onda biri, amfiden geçmiş gitarda altıda biri fazladandır (ölçüldü); yoğun,
   bozulmuş ya da çok kısık kanallarda sonuç daha kötüdür. Gitar tabı çalınabilir bir öneridir:
@@ -173,6 +177,10 @@ MVSep Mega 53 çıkış katmanları, vokal, davul ve karaoke modelleri) lisans k
 kaynağı bu projede doğrulanmadı; topluluk kaynakları BS-Roformer-SW ağırlıklarının ticari
 bir üründen çıkarıldığını öne sürüyor. Ticari kullanım ya da programın dağıtımı öncesinde
 her modelin lisansı denetlenmelidir.
+
+Akorlar için Jiang ve arkadaşlarının (ISMIR 2019) büyük dağarcıklı akor modeli kullanılır (9 MB).
+Özgün depo MIT lisanslıdır; inen dosya, üçüncü bir kişinin (Hugging Face: `d0d0d9/prisjam-models`)
+ONNX biçimine çevirip MIT lisansıyla yayımladığı kopyadır.
 
 Gitar ve piyano notası için iki model daha iner (99 ve 49 MB). Model sayfalarında MIT lisansı yazar;
 ancak piyano modelinin eğitildiği MAESTRO kayıtları ticari olmayan kullanım içindir. Bu yüzden

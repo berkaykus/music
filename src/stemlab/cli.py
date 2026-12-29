@@ -121,6 +121,10 @@ def _parser() -> argparse.ArgumentParser:
         help="akor adları: tr (Rem, Sib; varsayılan) ya da en (Dm, Bb)",
     )  # fmt: skip
     notes.add_argument(
+        "--no-chord-model", action="store_true",
+        help="akorlarda hazır modeli kullanma, yalnız ses tayfına bak (model ilk kullanımda iner, 9 MB)",
+    )  # fmt: skip
+    notes.add_argument(
         "--no-guitar", action="store_true",
         help="gitar notasını atla (şarkının süresinin üçte biri kadar sürer, ilkinde model iner)",
     )  # fmt: skip
@@ -339,6 +343,7 @@ def _transcribe(args: argparse.Namespace) -> int:
         chord_detail="basit" if args.chords == "simple" else "ayrıntılı",
         progress=_print_step,
         guitar=not args.no_guitar, piano=not args.no_piano, fewer_notes=args.fewer_notes,
+        chord_model=not args.no_chord_model,
     )  # fmt: skip
     for result in results.values():
         print(result.summary)
