@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import itertools
 import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 from pathlib import Path
 from statistics import median
 
+from .chords import QUALITIES, Chord
 from .grid import BassTab
 from .types import QuantizedNote, SongInfo, parse_pitch, spell
 
@@ -29,6 +31,10 @@ _DRUMS = {
 }
 
 
+# ``kind`` ile anlatılamayan ek sesler: (derece, değişim)
+_ADDED = {"add9": ((9, 0),), "madd9": ((9, 0),), "7sus4": ((7, -1),)}
+
+
 def write_musicxml(
     path: str | Path,
     part_name: str,
@@ -37,12 +43,14 @@ def write_musicxml(
     clef: str = "treble",
     tab: BassTab | None = None,
     title: str = "",
+    chords: Sequence[Chord] = (),
 ) -> None:
     """Notaları ölçülere bölüp yazar; ölçü çizgisini aşan nota bağla sürer.
 
     ``bass`` anahtarında bas gitar geleneğiyle, duyulandan bir oktav yukarı yazılır.
     ``treble`` anahtarı pes seste (erkek vokali) sekizlidir: notalar ek çizgilere yığılmaz.
     ``tab`` verilirse (``notes`` ile aynı sırada) akort, tel ve perde numaraları eklenir.
+    ``chords`` portenin üstüne akor simgesi olarak yazılır.
     """
     if clef not in _CLEFS:
         raise ValueError(f"Bilinmeyen anahtar: {clef}")
@@ -75,6 +83,7 @@ def write_musicxml(
     part = ET.SubElement(root, "part", id="P1")
 
     pieces = _pieces(notes, pickup, bar, per_beat)
+    symbols = {c.beat * per_beat: c for c in _changes(chords)}
     end = max((n.step + n.steps for n in notes), default=0)
     bars = max(1, -(-max(0, end - pickup) // bar))
     spans = [(0, pickup)] if pickup else []
@@ -88,7 +97,10 @@ def write_musicxml(
             low = clef == "treble" and notes and median(n.pitch for n in notes) < _MIDDLE_C
             _attributes(measure, info, per_beat, clef, tab.tuning if tab else (), low)
         for at, size, group, tied_from, tied_to in pieces.get(start, [(start, length, [], 0, 0)]):
+            changes = [step for step in range(at, at + size) if step in symbols]
             if group:
+                for step in changes:
+                    _harmony(measure, symbols[step], info, step - at)
                 for order, k in enumerate(group):
                     position = tab.positions[k] if tab else None
                     _note(
@@ -96,8 +108,12 @@ def write_musicxml(
                         tied_to, position,
                     )  # fmt: skip
             else:
-                for piece in _split(at - start, size, length, per_beat):
-                    _rest(measure, piece, per_beat, piece == length)
+                # Sus, akor değişiminde bölünür: her simge bir işaretin başına gelsin.
+                for a, b in itertools.pairwise(sorted({at, *changes, at + size})):
+                    if a in symbols:
+                        _harmony(measure, symbols[a], info, 0)
+                    for piece in _split(a - start, b - a, length, per_beat):
+                        _rest(measure, piece, per_beat, piece == length)
     ET.indent(root)
     text = ET.tostring(root, encoding="unicode")
     Path(path).write_text(
@@ -106,6 +122,48 @@ def write_musicxml(
         f'"http://www.musicxml.org/dtds/partwise.dtd">\n{text}\n',
         encoding="utf-8",
     )
+
+
+def _changes(chords: Sequence[Chord]) -> list[Chord]:
+    """Adı bir öncekinden farklı akorlar; baştaki akorsuz bölüm yazılmaz."""
+    out: list[Chord] = []
+    before: tuple = (None, "N", None)
+    for chord in chords:
+        name = (chord.root, chord.quality, chord.bass)
+        if name != before:
+            out.append(chord)
+        before = name
+    return out
+
+
+def _harmony(measure, chord: Chord, info: SongInfo, offset: int) -> None:
+    """Akor simgesi; ``offset`` ardından gelen notanın başına göre yeridir."""
+    element = ET.SubElement(measure, "harmony", placement="above")
+    root = ET.SubElement(element, "root")
+    if chord.root is None:  # kural gereği bir kök yazılır, gösterilmez
+        ET.SubElement(root, "root-step", text="").text = "C"
+        ET.SubElement(element, "kind", text="N.C.").text = "none"
+    else:
+        _harmony_tone(root, "root", chord.spelled(info))
+        quality = QUALITIES[chord.quality]
+        ET.SubElement(element, "kind", text=quality.suffix).text = quality.kind
+        if chord.bass is not None:
+            _harmony_tone(ET.SubElement(element, "bass"), "bass", chord.spelled(info, chord.bass))
+        for value, alter in _ADDED.get(chord.quality, ()):
+            # Ad "text" içinde tamdır; dereceyi ayrıca basan program onu yinelerdi.
+            degree = ET.SubElement(element, "degree", {"print-object": "no"})
+            ET.SubElement(degree, "degree-value").text = str(value)
+            ET.SubElement(degree, "degree-alter").text = str(alter)
+            ET.SubElement(degree, "degree-type").text = "add"
+    if offset:
+        ET.SubElement(element, "offset").text = str(offset)
+
+
+def _harmony_tone(parent, name: str, spelled: tuple[str, int]) -> None:
+    letter, alter = spelled
+    ET.SubElement(parent, f"{name}-step").text = letter
+    if alter:
+        ET.SubElement(parent, f"{name}-alter").text = str(alter)
 
 
 def _drum(pitch: int) -> tuple[str, int, str | None, str]:

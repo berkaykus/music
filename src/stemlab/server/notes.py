@@ -24,12 +24,13 @@ from pathlib import Path
 from fastapi import HTTPException
 from starlette.responses import FileResponse
 
-from stemlab.transcribe import Transcription, transcribe_stems
+from stemlab.transcribe import Chord, SongInfo, Transcription, transcribe_stems
 from stemlab.types import MAIN_STEMS, SUBSTEM_PARENTS, JobCancelled
 
 from . import fsutil
 from .exports import TemporaryFileResponse, disk_is_full
 from .schemas import (
+    ChordOut,
     Job,
     KeyOut,
     NoteFileOut,
@@ -53,7 +54,8 @@ _KNOWN = (*MAIN_STEMS, *SUBSTEM_PARENTS)
 _STAGES = {
     "ton": ("Ton, tempo ve ölçü bulunuyor", 0.0),
     "bas": ("Bas notaları yazılıyor", 0.55),
-    "vokal": ("Vokal notaları yazılıyor", 0.67),
+    "akorlar": ("Akorlar bulunuyor", 0.67),
+    "vokal": ("Vokal notaları yazılıyor", 0.72),
     "davul": ("Davul notaları yazılıyor", 0.82),
 }
 # Motor komut satırı seçeneğini söyler; pencerede karşılığı olan ayar yazılır.
@@ -386,7 +388,7 @@ def _summarize(result: Transcription) -> NotesSummary:
             NoteFileOut(
                 name=path.name,
                 part=next((p for p in PARTS if label.split()[0] == p), None),
-                kind=kind or ("tab" if label.endswith("tab") else "info"),
+                kind=kind or {"bas tab": "tab", "akorlar": "chords"}.get(label, "info"),
                 bytes=path.stat().st_size,
             )
         )
@@ -401,9 +403,31 @@ def _summarize(result: Transcription) -> NotesSummary:
         meter=f"{info.beats_per_bar}/4",
         meter_is_guess=info.meter_is_guess,
         measure_starts=[round(s, 3) for s in info.measure_starts],
+        pickup_beats=info.downbeat,
+        chords=[_chord(chord, info) for chord in result.chords],
         tuning_hz=finite(info.reference_hz, 1000),
         tuning_cents=finite(info.tuning_cents),
         parts=[NotePartOut(name=p, count=len(result.notes.get(p, ()))) for p in PARTS],
         warnings=[w.replace(_CLI_HINT, _UI_HINT) for w in result.warnings],
         files=files,
+    )
+
+
+def _chord(chord: Chord, info: SongInfo) -> ChordOut:
+    simple = chord.simple()
+    return ChordOut(
+        start=round(chord.start, 3),
+        end=round(chord.end, 3),
+        measure=chord.measure,
+        beat=chord.beat_in_measure,
+        beats=chord.beats,
+        name_tr=chord.name(info),
+        name_en=chord.name(info, "en"),
+        degree=chord.degree(info),
+        simple_tr=simple.name(info),
+        simple_en=simple.name(info, "en"),
+        simple_degree=simple.degree(info),
+        confidence=round(finite(chord.confidence), 2),
+        detail_confidence=round(finite(chord.detail_confidence), 2),
+        sure=chord.sure,
     )

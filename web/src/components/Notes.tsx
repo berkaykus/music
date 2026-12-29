@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { Job, NotesState, NotesSummary } from "../api/types";
+import { loadChordView, saveChordView, type ChordView } from "../lib/chords";
 import { errorText, percent } from "../lib/format";
 import { fileRows, noteFacts } from "../lib/notes";
 import { sheetParts, zoomStep } from "../lib/score";
 import { t } from "../strings";
+import { Chords } from "./Chords";
 import { Score, type Playhead } from "./Score";
 import { Segmented } from "./ui";
 
@@ -111,6 +113,11 @@ export function NotesPanel(props: {
 
 function Result(props: { job: Job; summary: NotesSummary; saving: boolean; playhead: Playhead; onSave: (file: string) => void }) {
   const { job, summary, saving, onSave } = props;
+  const [view, setView] = useState(loadChordView);
+  const changeView = (next: ChordView) => {
+    setView(next);
+    saveChordView(next);
+  };
   return (
     <>
       <dl className="notes-facts">
@@ -124,7 +131,12 @@ function Result(props: { job: Job; summary: NotesSummary; saving: boolean; playh
           </div>
         ))}
       </dl>
-      <SheetView job={job} summary={summary} playhead={props.playhead} />
+      {summary.chords.length > 0 ? (
+        <Chords job={job} summary={summary} view={view} onView={changeView} playhead={props.playhead} saving={saving} onSave={onSave} />
+      ) : (
+        <p className="hint">{t.chords.missing}</p>
+      )}
+      <SheetView job={job} summary={summary} naming={view.naming === "en" ? "en" : "tr"} playhead={props.playhead} />
       <div className="notes-columns">
         <section>
           <h2>{t.notes.files}</h2>
@@ -166,7 +178,7 @@ function Result(props: { job: Job; summary: NotesSummary; saving: boolean; playh
 }
 
 /** The score of one part with its controls; for the bass also the tab as text. */
-function SheetView({ job, summary, playhead }: { job: Job; summary: NotesSummary; playhead: Playhead }) {
+function SheetView({ job, summary, naming, playhead }: { job: Job; summary: NotesSummary; naming: "tr" | "en"; playhead: Playhead }) {
   const parts = sheetParts(summary);
   const [chosen, setChosen] = useState(parts[0]?.part);
   const [zoom, setZoom] = useState(100);
@@ -223,6 +235,7 @@ function SheetView({ job, summary, playhead }: { job: Job; summary: NotesSummary
             file={shown.file.name}
             zoom={zoom}
             following={following}
+            naming={naming}
             playhead={playhead}
             printing={printing}
             onPrinted={onPrinted}

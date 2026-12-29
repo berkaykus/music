@@ -10,6 +10,9 @@ MP3, M4A ya da OGG olarak dışarı verir.
   bulunmayan enstrümanın kanalı üretilmez
 - **Ton değiştirme:** süreyi değiştirmeden −12…+12 yarım ton; şarkının tümü için (davullar
   varsayılan olarak hariç) ya da kanal başına. Dinlenen ve dışa aktarılan ses aynıdır
+- **Nota ve akor çıkarma:** bas, ana vokal ve davulun notaları, şarkının tonu, temposu ve
+  ölçüsü; MIDI, MusicXML, bas tabı. Akorlar ölçü ölçü, ayrıntılı (Lasus4, Sol7, Rem/Fa) ya da
+  sade (majör, minör, 5'li) adlarıyla gösterilir ve oynatmayla birlikte izlenir
 - **Dışa aktarma:** ayrı dosyalar (ZIP), tek çok kanallı dosya ya da mikserdeki
   düzeylerle tek miks; 16 / 24 bit ya da 32 bit kayan nokta
 
@@ -105,6 +108,10 @@ için güvence değildir. Stüdyo ile Dengeli arasındaki fark küçüktür (0,1
   (ölçüldü). 130 Hz'in altında birbirine yakın iki nota birlikte çalarken perdeleri yarım
   tona kadar sapabilir; tek bas notalarında bu görülmez. Vokalde ses rengi korunur
   (kapatılabilir).
+- **Akorlar** bir taslaktır. Ayarda kullanılmayan 90 gitar kaydında (GuitarSet, tek mikrofon) kök
+  sürenin %69'unda doğru çıktı. Ayrıntılı ad (7'li, sus, 9'lu…) daha az güvenilirdir: program emin
+  olduğunda bile icra edilen akorla birebir tutması %40 dolayındaydı; emin olmadığını "?" ile
+  gösterir. Bozulmuş gitarda, riflerde ve makam müziğinde akorlar yanıltıcı olabilir.
 - Şarkıda olmayan bir enstrümanın kanalı "boş" olarak işaretlenir.
 - Kanallar kaynakla aynı örnek hızında ve uzunluktadır; birlikte bir DAW'a
   atıldığında hizalıdır.

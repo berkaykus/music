@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import itertools
+from collections.abc import Sequence
 
 import numpy as np
 
@@ -21,8 +22,12 @@ _PROFILES = {
 _ENDS_WEIGHT = 0.25
 _ENDS_SECONDS = 3.0
 _CHROMA_HOP = 1024
+CHROMA_SECONDS = _CHROMA_HOP / _RATE
 _CHROMA_NOTES = 84  # C1..B7
 _HARMONIC_DECAY = 0.8
+# Tepeler için: akustik gitar ve piyanoda harmonikler çabuk, bozulmuş gitarda yavaş zayıflar.
+_PEAK_DECAYS = (0.5, 0.85)
+_FALSE_THIRD = (-14.0, -4.0)  # sent: bozulma ürünü … çalınmış ses
 _STEADY_SECONDS = 0.02
 
 
@@ -74,35 +79,76 @@ def analyze_song(
 # -- ton --------------------------------------------------------------------------------
 
 
-def _chroma(signal: np.ndarray, tuning: float | None = None) -> tuple[np.ndarray, float]:
-    """``(12, çerçeve)`` ses sınıfı gücü ve akort kayması (yarım ton).
+def note_activity(audio: np.ndarray, sample_rate: int, tuning_cents: float) -> np.ndarray:
+    """``(84, çerçeve)``: Do1'den başlayarak her yarım tonun gücü; çerçeve ``CHROMA_SECONDS``.
 
-    Tayf, harmonikli notaların toplamı olarak çözülür. Düz kromada bir notanın 5. harmoniği
-    majör üçlüsü gibi görünür; bozulmuş gitarda minör parça bu yüzden majör sanılır.
+    Yalnız tayf tepeleri alınır: gitar gövdesinin 100 Hz dolayındaki geniş çınlaması ve
+    gürültü komşu bölmelere yayılır, çalınan ses kendi yerinde tepe yapar.
     """
+    bins = _spectrum(mono(audio, sample_rate, _RATE), tuning_cents / 100)
+    return _sounding(_played_peaks(bins), _PEAK_DECAYS)
+
+
+def _played_peaks(bins: np.ndarray) -> np.ndarray:
+    """``(84, çerçeve)`` tepeler; bozulmanın ürettiği büyük üçlü zayıflatılır.
+
+    Bozulmuş gitarda kök + beşli (2f + 3f) kökün 5. harmoniğini doğurur ve 5'li akor majör
+    görünür. Bu ses, perdeden çalınan büyük üçlüden 14 sent pestir; ayrım buradan yapılır.
+    """
+    left, centre, right = (np.log(bins[:, k] + 1e-9) for k in range(3))
+    curve = left - 2 * centre + right
+    cents = np.where(curve < 0, 0.5 * (left - right) / np.minimum(curve, -1e-6), 0) * 100 / 3
+    peak = bins[:, 1] * ((centre >= left) & (centre >= right))
+    root = np.zeros_like(peak)
+    for step in (16, 28):  # büyük üçlünün bir ve iki oktav altındaki kök
+        root[step:] = np.maximum(root[step:], peak[:-step])
+    return peak * np.where(root > peak, np.interp(cents, _FALSE_THIRD, (0, 1)), 1)
+
+
+def _spectrum(signal: np.ndarray, tuning: float) -> np.ndarray:
+    """``(84, 3, çerçeve)`` genlik. Üç bölmenin ortadaki notanın tam yeridir."""
     librosa = librosa_module()
-    if tuning is None:
-        tuning = _tuning(librosa, signal)
     spectrum = np.abs(
         librosa.cqt(
             signal, sr=_RATE, hop_length=_CHROMA_HOP, fmin=librosa.note_to_hz("C1"),
-            n_bins=3 * _CHROMA_NOTES, bins_per_octave=36, tuning=tuning,
+            n_bins=3 * _CHROMA_NOTES, bins_per_octave=36,
+            tuning=3 * tuning,  # librosa bölme cinsinden ister; bölme yarım tonun üçte biri
         )
     )  # fmt: skip
-    # Üç bölmenin ortadaki notanın tam yeridir; yanlardakiler akort dışı enerjidir.
     spectrum = np.pad(spectrum, ((1, 1), (0, 0)))[: 3 * _CHROMA_NOTES]
-    notes = np.sqrt(np.square(spectrum).reshape(_CHROMA_NOTES, 3, -1).mean(axis=1))
+    return spectrum.reshape(_CHROMA_NOTES, 3, -1)
+
+
+def _sounding(notes: np.ndarray, decays: Sequence[float]) -> np.ndarray:
+    """``(84, çerçeve)`` tayfı harmonikli notaların toplamı olarak çözer.
+
+    Düz kromada bir notanın 5. harmoniği majör üçlüsü gibi görünür; bozulmuş gitarda minör
+    parça bu yüzden majör sanılır. ``decays``: harmonikten harmoniğe zayıflama; birden çoksa
+    her nota kendine en iyi uyanların karışımıdır.
+    """
     harmonic = np.arange(1, 13)
     row = np.round(12 * np.log2(harmonic)).astype(int)
-    shapes = np.zeros((_CHROMA_NOTES, _CHROMA_NOTES))
-    for note in range(_CHROMA_NOTES):
+    shapes = np.zeros((_CHROMA_NOTES, len(decays) * _CHROMA_NOTES))
+    for column in range(shapes.shape[1]):
+        kind, note = divmod(column, _CHROMA_NOTES)
         inside = note + row < _CHROMA_NOTES
-        np.add.at(shapes[:, note], note + row[inside], _HARMONIC_DECAY ** (harmonic[inside] - 1))
+        level = decays[kind] ** (harmonic[inside] - 1)
+        np.add.at(shapes[:, column], note + row[inside], level)
     shapes /= np.linalg.norm(shapes, axis=0)
     weight = shapes.T @ notes + 1e-9
     target, square = shapes.T @ notes, shapes.T @ shapes
     for _ in range(60):  # negatif olmayan en küçük kareler, çarpımsal güncelleme
         weight *= target / (square @ weight + 1e-9)
+    return weight.reshape(len(decays), _CHROMA_NOTES, -1).sum(axis=0)
+
+
+def _chroma(signal: np.ndarray, tuning: float | None = None) -> tuple[np.ndarray, float]:
+    """``(12, çerçeve)`` ses sınıfı gücü ve akort kayması (yarım ton)."""
+    if tuning is None:
+        tuning = _tuning(librosa_module(), signal)
+    # Akort dışı enerji de sayılır: ton, tepelerden çok toplam dağılımdan okunur.
+    notes = np.sqrt(np.square(_spectrum(signal, tuning)).mean(axis=1))
+    weight = _sounding(notes, (_HARMONIC_DECAY,))
     # Gürültülü bölümler toplamı ele geçirmesin: düzey karekökle sıkıştırılır.
     return np.sqrt(weight).reshape(-1, 12, weight.shape[1]).sum(axis=0), tuning
 

@@ -19,14 +19,16 @@ def write_midi(
     path: str | Path,
     tracks: Mapping[str, Sequence[Note | QuantizedNote]],
     info: SongInfo,
+    markers: Sequence[tuple[int, str]] = (),
 ) -> None:
     """Her kanalı ayrı iz olarak yazar; ``davul`` adlı iz MIDI'nin 10. kanalına gider.
 
     Tempo haritası kayıttaki vuruşları izler: dosya kayıtla birlikte açılınca hem ölçü
     çizgileri hem ses çakışır. ``Note`` kayıttaki zamanıyla, ``QuantizedNote`` ızgara
-    noktasında yazılır.
+    noktasında yazılır. ``markers``: ``(vuruş, metin)`` işaretleri, ör. akor adları.
     """
-    chunks = [_track(_conductor(info))]
+    signs = [(beat * DIVISION, 1, _meta(6, text.encode("utf-8"))) for beat, text in markers]
+    chunks = [_track(_conductor(info) + signs)]
     channels = [c for c in range(16) if c != 9]
     for index, (name, notes) in enumerate(tracks.items()):
         drums = name in DRUM_TRACKS

@@ -16,7 +16,7 @@ from test_server_desktop import FakeBridge
 
 from stemlab.server import notes
 from stemlab.server.app import create_app
-from stemlab.transcribe import KeyGuess, Note, SongInfo, Transcription
+from stemlab.transcribe import Chord, KeyGuess, Note, SongInfo, Transcription
 
 CLI_WARNING = "Davul bölünmemiş. Daha doğru sonuç için ayırmayı --split-drums ile yapın."
 
@@ -45,7 +45,14 @@ class FakeTranscribe:
                 raise self.error
             out_dir.mkdir()
             files = []
-            for name in ("bas.mid", "bas.musicxml", "bas tab.txt", "notalar.mid", "bilgi.txt"):
+            for name in (
+                "bas.mid",
+                "bas.musicxml",
+                "bas tab.txt",
+                "notalar.mid",
+                "akorlar.txt",
+                "bilgi.txt",
+            ):
                 files.append(out_dir / f"{song} - {name}")
                 files[-1].write_text(f"{name} {len(self.calls)}\n{CLI_WARNING}", "utf-8")
             info = SongInfo(
@@ -59,7 +66,13 @@ class FakeTranscribe:
                 alternatives=(KeyGuess(2, "major", 0.9), KeyGuess(7, "minor", 0.8)),
                 tuning_cents=10.0,
             )
-            return Transcription(info, {"bas": [Note(0, 0.5, 40)] * 3}, [CLI_WARNING], files)
+            chords = [
+                Chord(0, 1, 2, "min", "min", 5, 0.9, 1.0, 0.9, 0, 2),
+                Chord(1, 2, 9, "maj", "sus4", None, 0.8, 0.3, 0.8, 2, 2, 0, 2),
+                Chord(2, 2.5, None, beat=4, beats=1, measure=1),
+            ]
+            notes = {"bas": [Note(0, 0.5, 40)] * 3}
+            return Transcription(info, notes, [CLI_WARNING], files, chords=chords)
         finally:
             self.active -= 1
 
@@ -112,11 +125,22 @@ def test_summary(client, fake):
         ("şarkı - bas.musicxml", "bas", "musicxml"),
         ("şarkı - bas tab.txt", "bas", "tab"),
         ("şarkı - notalar.mid", None, "midi"),
+        ("şarkı - akorlar.txt", None, "chords"),
         ("şarkı - bilgi.txt", None, "info"),
     ]
     assert summary.pop("tuning_hz") == pytest.approx(442.55, abs=0.01)
     warning = summary.pop("warnings")[0]
     assert "--split-drums" not in warning and "yeniden ayırın" in warning
+    chords = summary.pop("chords")
+    assert chords[1] == {
+        "start": 1.0, "end": 2.0, "measure": 0, "beat": 2, "beats": 2,
+        "name_tr": "Lasus4", "name_en": "Asus4", "degree": "Vsus4",
+        "simple_tr": "La", "simple_en": "A", "simple_degree": "V*",
+        "confidence": 0.8, "detail_confidence": 0.3, "sure": False,
+    }  # fmt: skip
+    assert [(c["name_tr"], c["simple_tr"]) for c in chords] == [
+        ("Rem/Fa", "Rem"), ("Lasus4", "La"), ("N", "N"),
+    ]  # fmt: skip
     assert summary == {
         "key": {"name": "Re minör", "score": 1.1},
         "key_confidence": 0.6,
@@ -130,6 +154,7 @@ def test_summary(client, fake):
         "meter": "4/4",
         "meter_is_guess": True,
         "measure_starts": [0.0],
+        "pickup_beats": 0,
         "tuning_cents": 10.0,
         "parts": [
             {"name": "bas", "count": 3},
@@ -150,6 +175,7 @@ def test_downloads(client, fake, data_dir):
         "midi": "audio/midi",
         "musicxml": "application/vnd.recordare.musicxml+xml",
         "tab": "text/plain; charset=utf-8",
+        "chords": "text/plain; charset=utf-8",
         "info": "text/plain; charset=utf-8",
     }
     for file in files:
@@ -276,11 +302,13 @@ def test_result_survives_a_restart(engine, data_dir, fake):
         assert client.get(url(job, "/zip")).status_code == 200
     path = data_dir / "jobs" / job["id"] / "notes.json"
     record = json.loads(path.read_text("utf-8"))
-    del record["summary"]["measure_starts"]  # önceki sürümün kaydı
+    for name in ("measure_starts", "pickup_beats", "chords"):  # önceki sürümlerin kaydı
+        del record["summary"][name]
     path.write_text(json.dumps(record), "utf-8")
     with local_client(create_app(engine, data_dir)) as client:
         old = client.get(url(job)).json()
-        assert old["state"] == "ready" and old["summary"]["measure_starts"] == []
+        assert old["state"] == "ready"
+        assert old["summary"]["measure_starts"] == old["summary"]["chords"] == []
     folder = next((data_dir / "jobs" / job["id"] / "notes").iterdir())
     next(folder.glob("*.mid")).unlink()
     with local_client(create_app(engine, data_dir)) as client:
@@ -318,11 +346,11 @@ def test_to_folder(engine, data_dir, tmp_path, fake):
         one = {**body, "files": names[:1]}
         for expected in ([names[0]], ["şarkı - bas (2).mid"]):
             assert client.post(url(job, "/to-folder"), json=one).json()["files"] == expected
-        assert len(client.post(url(job, "/to-folder"), json=body).json()["files"]) == 5
+        assert len(client.post(url(job, "/to-folder"), json=body).json()["files"]) == 6
         for wrong in (["yok.mid"], []):
             response = client.post(url(job, "/to-folder"), json={**body, "files": wrong})
             assert response.status_code == 404
-        assert len(list(target.iterdir())) == 7
+        assert len(list(target.iterdir())) == 8
 
 
 def test_real_transcriber(client, data_dir):

@@ -9,6 +9,9 @@ from pathlib import Path
 import numpy as np
 
 from ..types import MAIN_STEMS, SUBSTEM_PARENTS
+from .chordchart import chord_chart, chord_notes, durations
+from .chordchart import written as chords_written
+from .chords import DETAILS, NAMINGS, Chord, transcribe_chords
 from .drums import PIECES, transcribe_drum_mix, transcribe_drums
 from .grid import bass_positions, bass_tab, grid_error, monophonic, quantize, swings
 from .melodic import transcribe_bass, transcribe_melody
@@ -21,6 +24,8 @@ from .types import Note, SongInfo
 SUFFIXES = (".wav", ".flac")
 _KNOWN = (*MAIN_STEMS, *SUBSTEM_PARENTS)
 _WEAK_DRUMS_DB = -15.0  # bundan zayıf davul çoğunlukla sızıntıdır; tempo ondan ölçülmez
+# Altında kalan ortalama uyum: denenen riff ve makam kayıtları 0,67-0,71, akorlu pop 0,93
+_LOOSE_FIT = 0.75
 _FAINT_DB = -30.0  # karışımın bu kadar altındaki kanal, ayırma artığı sayılır
 
 
@@ -31,6 +36,7 @@ class Transcription:
     warnings: list[str] = field(default_factory=list)
     files: list[Path] = field(default_factory=list)
     summary: str = ""
+    chords: list[Chord] = field(default_factory=list)
 
 
 def find_songs(folder: Path) -> dict[str, dict[str, Path]]:
@@ -48,9 +54,13 @@ def transcribe_folder(
     out_dir: Path,
     grid: int = 16,
     raw_timing: bool = False,
+    chord_names: str = "tr",
+    chord_detail: str = "ayrıntılı",
     progress: Callable[[str], None] = lambda message: None,
 ) -> dict[str, Transcription]:
     """Klasördeki her şarkının notalarını ``out_dir`` içine yazar."""
+    if chord_names not in NAMINGS or chord_detail not in DETAILS:
+        raise ValueError(f"Bilinmeyen akor yazımı: {chord_names}, {chord_detail}")
     if not folder.is_dir():
         raise ValueError(f"Klasör bulunamadı: {folder}")
     songs = find_songs(folder)
@@ -58,7 +68,9 @@ def transcribe_folder(
         raise ValueError(f"Klasörde '<şarkı> - <kanal>.wav/.flac' adlı kanal dosyası yok: {folder}")
     out_dir.mkdir(parents=True, exist_ok=True)
     return {
-        song: _transcribe_song(song, stems, out_dir, grid, raw_timing, progress)
+        song: _transcribe_song(
+            song, stems, out_dir, grid, raw_timing, chord_names, chord_detail, progress
+        )
         for song, stems in songs.items()
     }
 
@@ -69,11 +81,15 @@ def transcribe_stems(
     out_dir: Path,
     grid: int = 16,
     raw_timing: bool = False,
+    chord_names: str = "tr",
+    chord_detail: str = "ayrıntılı",
     progress: Callable[[str], None] = lambda message: None,
 ) -> Transcription:
     """``transcribe_folder``'ın tek şarkılık hâli: kanal dosyaları ``{kanal: yol}`` verilir."""
     out_dir.mkdir(parents=True, exist_ok=True)
-    return _transcribe_song(song, stems, out_dir, grid, raw_timing, progress)
+    return _transcribe_song(
+        song, stems, out_dir, grid, raw_timing, chord_names, chord_detail, progress
+    )
 
 
 def _transcribe_song(
@@ -82,12 +98,15 @@ def _transcribe_song(
     out_dir: Path,
     grid: int,
     raw_timing: bool,
+    chord_names: str,
+    chord_detail: str,
     progress: Callable[[str], None],
 ) -> Transcription:
     loader = _Loader(stems)
     warnings: list[str] = []
     progress(f"{song}: ton, tempo ve ölçü bulunuyor")
-    harmonic, drums = loader.total(drums=False), loader.total(drums=True)
+    harmonic = loader.total(lambda family: family != "drums")
+    drums = loader.total(lambda family: family == "drums")
     present = [part for part in (harmonic, drums) if part is not None]
     if not present or all(is_silent(part) for part in present):
         raise ValueError(f"Kanalların hepsi boş: {song}")
@@ -118,6 +137,20 @@ def _transcribe_song(
         notes["bas"] = transcribe_bass(bass, loader.rate, info.tuning_cents)
     elif "bass" in stems:
         warnings.append("Bas kanalı boş ya da yalnız sızıntı; bas notası yazılmadı.")
+
+    # Vokal katılmaz: ezginin akor dışı sesleri akora eklenmiş gibi okunurdu. Bas, nota olarak
+    # verilir; ses olarak ancak notası yoksa ya da tek çalgıysa katılır.
+    apart = {"drums", "vocals"}
+    harmony = loader.total(lambda family: family not in apart | {"bass"})
+    if harmony is None or is_silent(harmony) or "bas" not in notes:
+        harmony = loader.total(lambda family: family not in apart)
+    chords: list[Chord] = []
+    if harmony is None or is_silent(harmony) or _loudness(harmony) <= reference + _FAINT_DB:
+        warnings.append("Bas, gitar, piyano ya da diğer kanalında ses yok; akor yazılmadı.")
+    else:
+        progress(f"{song}: akorlar")
+        chords = transcribe_chords(harmony, loader.rate, info, notes.get("bas"), chord_detail)
+    del harmony
 
     voice = next((name for name in ("lead_vocals", "vocals") if usable(name)), None)
     if voice:
@@ -155,8 +188,8 @@ def _transcribe_song(
     notes = {name: found for name, found in notes.items() if found}
     if not notes:
         warnings.append("Nota çıkarılabilecek bas, vokal ya da davul kanalı bulunamadı.")
-    result = Transcription(info, notes, warnings)
-    _write(result, song, out_dir, grid, raw_timing)
+    result = Transcription(info, notes, warnings, chords=chords)
+    _write(result, song, out_dir, grid, raw_timing, chord_names)
     return result
 
 
@@ -179,15 +212,15 @@ class _Loader:
             self._last = (name, data.mean(axis=1))
         return self._last[1]
 
-    def total(self, drums: bool) -> np.ndarray | None:
-        """Davulların ya da davul dışındaki kanalların toplamı; alt kanal, üstü yoksa sayılır."""
+    def total(self, wanted: Callable[[str], bool]) -> np.ndarray | None:
+        """Ana kanalı ``wanted`` olanların toplamı; alt kanal, üstü yoksa sayılır."""
         out: np.ndarray | None = None
         for name in self.stems:
             family, covered = name, False
             while family in SUBSTEM_PARENTS:
                 family = SUBSTEM_PARENTS[family]
                 covered |= family in self.stems
-            if covered or (family == "drums") != drums:
+            if covered or not wanted(family):
                 continue
             part = self.read(name)
             if out is None:
@@ -216,15 +249,19 @@ def _piece_plays(audio: np.ndarray, reference_db: float) -> bool:
 # -- çıktı ----------------------------------------------------------------------------
 
 
-def _write(result: Transcription, song: str, out_dir: Path, grid: int, raw_timing: bool) -> None:
+def _write(
+    result: Transcription, song: str, out_dir: Path, grid: int, raw_timing: bool, chord_names: str
+) -> None:
     info, notes = result.info, result.notes
+    symbols = chords_written(result.chords)
     written = {name: quantize(found, info, grid) for name, found in notes.items()}
     for name in ("bas", "vokal"):
         if name in written:
             written[name] = monophonic(written[name])
     names = [f"{name}{suffix}" for name in notes for suffix in (".mid", ".musicxml")]
     names += ["bas tab.txt"] if "bas" in notes else []
-    names += ["notalar.mid"] if notes else []
+    names += ["notalar.mid"] if notes or symbols else []
+    names += ["akorlar.txt"] if symbols else []
     names += ["bilgi.txt"]
     base = _free_name(song, out_dir, names)
 
@@ -239,15 +276,21 @@ def _write(result: Transcription, song: str, out_dir: Path, grid: int, raw_timin
         tab = bass_positions(part) if name == "bas" else None
         write_midi(target(f"{name}.mid"), {name: played[name]}, info)
         write_musicxml(
-            target(f"{name}.musicxml"), name.capitalize(), part, info, clef, tab, title=song
-        )
+            target(f"{name}.musicxml"), name.capitalize(), part, info, clef, tab, title=song,
+            chords=() if name == "davul" else symbols,
+        )  # fmt: skip
         if tab is not None:
             text = f"{song} - bas tabı\nTon: {info.key} · {info.tempo:.1f} vuruş/dk\n"
             target("bas tab.txt").write_text(text + bass_tab(part, info), encoding="utf-8")
-    if notes:
-        write_midi(target("notalar.mid"), played, info)
+    if notes or symbols:
+        tracks = {**played, "akor": chord_notes(symbols)} if symbols else played
+        marks = [(c.beat, c.name(info, chord_names)) for c in symbols]
+        write_midi(target("notalar.mid"), tracks, info, marks)
+    if symbols:
+        text = chord_chart(song, result.chords, info, chord_names)
+        target("akorlar.txt").write_text(text, encoding="utf-8")
     result.warnings += _doubts(result, written, grid)
-    result.summary = _summary(song, result, written)
+    result.summary = _summary(song, result, written, chord_names)
     target("bilgi.txt").write_text(result.summary + "\n", encoding="utf-8")
 
 
@@ -315,6 +358,7 @@ def _doubts(result: Transcription, written, grid: int) -> list[str]:
                 f"Mi telinden pes {len(low)} bas notası var; tab {' '.join(tuning)} akorduna "
                 "göre yazıldı."
             )
+    out += _chord_doubts(result.chords)
     if "davul" in notes:
         out.append(
             "Zil kanalındaki güçlü vuruşlar crash, zayıflar ride yazılır; bu bir tahmindir. Açık ve "
@@ -323,7 +367,34 @@ def _doubts(result: Transcription, written, grid: int) -> list[str]:
     return out
 
 
-def _summary(song: str, result: Transcription, written) -> str:
+def _chord_doubts(chords: list[Chord]) -> list[str]:
+    sounding = [c for c in chords if c.root is not None]
+    total = sum(c.end - c.start for c in chords)
+    if total <= 0:
+        return []
+    voiced = sum(c.end - c.start for c in sounding)
+    out = []
+    fit = sum((c.end - c.start) * c.fit for c in sounding) / max(voiced, 1e-9)
+    if voiced < 0.6 * total:
+        out.append(
+            f"Şarkının %{100 * (1 - voiced / total):.0f}'inde belirgin akor bulunamadı; bu yerler "
+            '"N" ile gösterilir.'
+        )
+    if fit < _LOOSE_FIT:
+        out.append(
+            "Eşlik akor kalıplarına zayıf uyuyor (riff, bozulmuş gitar, tek sesli ya da makamsal "
+            "ezgi olabilir); akorlar, özellikle ayrıntılı adları, güvenilir değildir."
+        )
+    doubtful = sum(c.end - c.start for c in chords if not c.sure) / total
+    if doubtful > 0.02:
+        out.append(
+            f"Sürenin %{100 * doubtful:.0f}'inde akorun ayrıntısı (7'li, sus, 9'lu gibi) "
+            'kuşkulu; çizelgede "?" ile işaretli, notada ve MIDI\'de sade adıyla yazıldı.'
+        )
+    return out
+
+
+def _summary(song: str, result: Transcription, written, chord_names: str) -> str:
     info, notes = result.info, result.notes
     others = ", ".join(f"{k.name} ({k.score:.2f})" for k in info.alternatives[:3])
     start = max(0.0, info.beats[info.downbeat])
@@ -348,5 +419,9 @@ def _summary(song: str, result: Transcription, written) -> str:
             text += f", sürenin %{100 * inside / total:.0f}'i ton dizisinde"
         error = np.median(np.abs(grid_error(found, info)))
         lines.append(f"{name.capitalize():<15}: {text}, ızgaradan ortanca {1000 * error:.0f} ms")
+    if result.chords:
+        total = durations(result.chords, info, chord_names)
+        text = ", ".join(f"{name} {seconds:.0f} sn" for name, seconds in total if seconds >= 0.5)
+        lines.append(f"{'Akorlar':<15}: {text}")
     lines += [f"Not: {message}" for message in result.warnings]
     return "\n".join(lines)

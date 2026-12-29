@@ -300,8 +300,27 @@ class NotePartOut(BaseModel):
 class NoteFileOut(BaseModel):
     name: str  # indirme adresindeki ad
     part: Literal["bas", "vokal", "davul"] | None  # None: şarkının tümü
-    kind: Literal["midi", "musicxml", "tab", "info"]
+    kind: Literal["midi", "musicxml", "tab", "chords", "info"]
     bytes: int
+
+
+class ChordOut(BaseModel):
+    """Bir akor. ``simple_*`` yalnız majör, minör ya da 5'li hâlidir; "N": belirgin akor yok."""
+
+    start: float  # saniye
+    end: float
+    measure: int  # ``measure_starts`` içindeki sıra
+    beat: int  # ölçü içinde, 0'dan
+    beats: int  # süre; sonraki ölçülere taşabilir
+    name_tr: str  # "Lasus4"
+    name_en: str  # "Asus4"
+    degree: str  # "Vsus4"; sonundaki "*": ton dizisinin dışında
+    simple_tr: str
+    simple_en: str
+    simple_degree: str
+    confidence: float  # 0..1, sade adın güveni
+    detail_confidence: float  # 0..1, ayrıntılı adın güveni
+    sure: bool  # ayrıntı kuşkulu değil
 
 
 class NotesSummary(BaseModel):
@@ -315,6 +334,8 @@ class NotesSummary(BaseModel):
     meter_is_guess: bool
     # MusicXML'deki ölçülerin başları (saniye); önceki sürümün sonuçlarında boş
     measure_starts: list[float] = []
+    pickup_beats: int = 0  # eksik ilk ölçünün vuruşu; 0'dan büyükse ilk ölçü 0 numaradır
+    chords: list[ChordOut] = []  # aralıksız; önceki sürümün sonuçlarında boş
     tuning_hz: float  # La4
     tuning_cents: float
     parts: list[NotePartOut]

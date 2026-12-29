@@ -98,7 +98,7 @@ def _parser() -> argparse.ArgumentParser:
     sep.add_argument("--no-dither", action="store_true", help="16 bit'te dither uygulama")
 
     notes = commands.add_parser(
-        "transcribe", help="ayrılmış kanallardan nota, bas tabı, ton ve tempo çıkar"
+        "transcribe", help="ayrılmış kanallardan nota, akor, bas tabı, ton ve tempo çıkar"
     )
     notes.add_argument(
         "input", type=Path, help="'separate' çıktısı klasör (<şarkı> - <kanal>.wav/.flac)"
@@ -111,6 +111,14 @@ def _parser() -> argparse.ArgumentParser:
     notes.add_argument(
         "--raw-timing", action="store_true",
         help="MIDI'de notaları ızgaraya oturtma, kayıttaki zamanlarıyla yaz",
+    )  # fmt: skip
+    notes.add_argument(
+        "--chords", choices=("detailed", "simple"), default="detailed",
+        help="akor ayrıntısı: detailed (Lasus4, Dom7; varsayılan) ya da simple (majör, minör, 5'li)",
+    )  # fmt: skip
+    notes.add_argument(
+        "--chord-names", choices=("tr", "en"), default="tr",
+        help="akor adları: tr (Rem, Sib; varsayılan) ya da en (Dm, Bb)",
     )  # fmt: skip
 
     serve = commands.add_parser("serve", help="web arayüzünü ve HTTP API'yi başlat")
@@ -309,6 +317,8 @@ def _transcribe(args: argparse.Namespace) -> int:
 
     results = transcribe_folder(
         args.input, args.output, args.grid, args.raw_timing,
+        chord_names=args.chord_names,
+        chord_detail="basit" if args.chords == "simple" else "ayrıntılı",
         progress=lambda message: print(message, file=sys.stderr, flush=True),
     )  # fmt: skip
     for result in results.values():

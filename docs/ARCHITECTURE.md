@@ -185,13 +185,22 @@ uygulanması istenir.
 ### Nota çıkarma
 
 `stemlab.transcribe` işin özgün kanallarından (ton değişikliği yansımaz) bas, ana vokal ve davul
-notalarını, şarkının tonunu, temposunu, ölçüsünü ve akordunu çıkarır. Durum yanıtı:
+notalarını, şarkının akorlarını, tonunu, temposunu, ölçüsünü ve akordunu çıkarır. Durum yanıtı:
 `{"state":"idle|running|ready|error","progress","message","summary"}`. `summary` hazır sonuçtur;
 yeniden çıkarma sürerken eskisi kalır: `key` ve `alternatives` (`{"name","score"}`),
 `key_confidence`, `tempo`, `tempo_alternative`, `tempo_steady`, `meter`, `meter_is_guess`,
 `measure_starts` (MusicXML'deki ölçülerin kayıttaki başları, saniye; önceki sürümün sonuçlarında boş),
+`pickup_beats` (eksik ilk ölçünün vuruşu; 0'dan büyükse ilk ölçü 0 numaradır), `chords`,
 `tuning_hz`, `tuning_cents`, `parts` (`{"name":"bas|vokal|davul","count"}`), `warnings`,
-`files` (`{"name","part","kind":"midi|musicxml|tab|info","bytes"}`).
+`files` (`{"name","part","kind":"midi|musicxml|tab|chords|info","bytes"}`).
+
+`chords` aralıksız akor listesidir (önceki sürümün sonuçlarında boş): `start`, `end`, `measure`
+(`measure_starts` içindeki sıra), `beat`, `beats`, `name_tr`, `name_en`, `degree`, aynı üçünün
+sade hâli `simple_*`, `confidence`, `detail_confidence`, `sure`. Arayüz ayrıntılı ile sade
+arasında yeniden çıkarmadan geçer. Akorlar vuruşlara oturtulur (`chords.py`): gitar, piyano ve
+diğer kanalının tayf tepelerinden ses sınıfları, bas notalarından kök ve çevrim okunur; vokal
+katılmaz. Ayrıntısı kuşkulu akor (`sure: false`) çizelgede "?" ile, MusicXML ve MIDI'de sade
+adıyla yazılır. MusicXML'de bas ve vokal `<harmony>`, `notalar.mid` "akor" izi ve işaretler taşır.
 
 Dosyalar geçici klasörde üretilir, bitince `jobs/<id>/notes/<sürüm>/` olarak taşınır; özet
 `jobs/<id>/notes.json` içindedir. Aynı anda tek şarkı işlenir (motor yaklaşık bir çekirdek

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import errno
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -113,10 +114,18 @@ def test_transcribe(tmp_path, capsys):
     command = ["transcribe", str(folder), "-o", str(out), "--raw-timing"]
     assert cli.main(command) == 0
     names = {p.name.removeprefix("şarkı - ") for p in out.iterdir()}
-    assert names == {"bas.mid", "bas.musicxml", "bas tab.txt", "notalar.mid", "bilgi.txt"}
+    assert names == {
+        "bas.mid", "bas.musicxml", "bas tab.txt", "notalar.mid", "akorlar.txt", "bilgi.txt",
+    }  # fmt: skip
     printed = capsys.readouterr().out
     assert "La minör" in printed
     assert "32 nota" in printed
+    options = ["--chords", "simple", "--chord-names", "en"]
+    assert cli.main([*command[:3], str(tmp_path / "sade"), *options]) == 0
+    chart = (tmp_path / "sade" / "şarkı - akorlar.txt").read_text("utf-8")
+    assert not re.search(
+        r"sus|dim|aug|add|[679]|La|Re|Mi", chart.partition("Akorlar: ")[2].split("\n")[0]
+    ), chart
     assert cli.main(["transcribe", str(tmp_path / "yok"), "-o", str(out)]) == 1
     assert "Klasör bulunamadı" in capsys.readouterr().err
 

@@ -1,6 +1,7 @@
 /** Draws MusicXML with alphaTab. Large; only ever loaded with a dynamic import. */
 import * as alphaTab from "@coderline/alphatab/core";
 import musicFont from "@coderline/alphatab/font/Bravura.woff2?url";
+import { solfege } from "../lib/chords";
 import type { System } from "../lib/score";
 
 const TEXT = "Barlow";
@@ -27,7 +28,7 @@ export interface Sheet {
   /** Open strings from low to high, e.g. "E1"; empty without a tab staff. */
   tuning: string[];
   /** Lines of the score for a sheet of this width in pixels; `scale` 1 is the normal size. */
-  engrave: (width: number, scale: number) => System[];
+  engrave: (width: number, scale: number, naming: "tr" | "en") => System[];
 }
 
 export async function openSheet(xml: string): Promise<Sheet> {
@@ -40,15 +41,16 @@ export async function openSheet(xml: string): Promise<Sheet> {
   resources.tablatureFont = Font.withFamilyList([TEXT, "sans-serif"], 14, 0, 1);
   resources.barNumberFont = Font.withFamilyList([TEXT, "sans-serif"], 12);
   resources.elementFonts.set(NotationElement.EffectMarker, Font.withFamilyList([TEXT, "sans-serif"], 14, 0, 1));
+  resources.elementFonts.set(NotationElement.EffectChordNames, Font.withFamilyList([TEXT, "sans-serif"], 14, 0, 1));
   resources.mainGlyphColor = color(24);
   resources.staffLineColor = color(140);
   resources.barSeparatorColor = color(70);
   resources.barNumberColor = color(100);
   // The page has its own heading.
-  for (const element of [NotationElement.ScoreTitle, NotationElement.GuitarTuning, NotationElement.TrackNames])
+  for (const element of [NotationElement.ScoreTitle, NotationElement.GuitarTuning, NotationElement.TrackNames, NotationElement.ChordDiagrams])
     settings.notation.elements.set(element, false);
 
-  const score = alphaTab.importer.ScoreLoader.loadScoreFromBytes(new TextEncoder().encode(withStringCount(xml)), settings);
+  const score = alphaTab.importer.ScoreLoader.loadScoreFromBytes(new TextEncoder().encode(withoutInnerChords(withStringCount(xml))), settings);
   score.stylesheet.barNumberDisplay = alphaTab.model.BarNumberDisplay.AllBars;
   const staff = score.tracks[0]!.staves[0]!;
   // A tuning alone reads as "tab only"; the bass is shown on both staves.
@@ -56,9 +58,12 @@ export async function openSheet(xml: string): Promise<Sheet> {
   staff.standardNotationLineCount = 5;
   const tuning = staff.showTablature ? staff.stringTuning.tunings.map(noteName).reverse() : [];
 
+  const symbols = new Map([...(staff.chords?.values() ?? [])].map((chord) => [chord, chord.name]));
+
   return {
     tuning,
-    engrave(width, scale) {
+    engrave(width, scale, naming) {
+      for (const [chord, name] of symbols) chord.name = naming === "tr" ? solfege(name) : name;
       settings.display.scale = scale;
       const renderer = new alphaTab.rendering.ScoreRenderer(settings);
       const parts: alphaTab.rendering.RenderFinishedEventArgs[] = [];
@@ -93,3 +98,6 @@ const noteName = (pitch: number) => `${NAMES[pitch % 12]}${Math.floor(pitch / 12
 /** alphaTab takes the number of strings from the staff lines, which the file leaves at the five of the notes. */
 const withStringCount = (xml: string) =>
   xml.replace("<staff-details>", `<staff-details><staff-lines>${xml.match(/<staff-tuning /g)?.length}</staff-lines>`);
+
+/** alphaTab ignores the offset and would draw a chord that changes inside a held note too early; the chord grid has them all. */
+const withoutInnerChords = (xml: string) => xml.replace(/<harmony\b(?:(?!<\/harmony>)[^])*<offset>(?:(?!<\/harmony>)[^])*<\/harmony>/g, "");

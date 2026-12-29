@@ -31,13 +31,15 @@ export function Score(props: {
   /** Per cent. */
   zoom: number;
   following: boolean;
+  /** How the chord symbols above the staff are written. */
+  naming: "tr" | "en";
   playhead: Playhead;
   /** The print dialog is wanted; `onPrinted` tells that it was closed. */
   printing: boolean;
   onPrinted: () => void;
   onReady: (ready: boolean) => void;
 }) {
-  const { job, summary, part, file, zoom, following, playhead, printing, onPrinted, onReady } = props;
+  const { job, summary, part, file, zoom, following, naming, playhead, printing, onPrinted, onReady } = props;
   const starts = summary.measure_starts;
   const [sheet, setSheet] = useState<Sheet | null>(null);
   const [failed, setFailed] = useState(false);
@@ -79,12 +81,12 @@ export function Score(props: {
   const systems = useMemo(() => {
     if (!sheet || !width) return [];
     try {
-      return sheet.engrave(width, (zoom / 100) * (width < NARROW ? 0.8 : 1));
+      return sheet.engrave(width, (zoom / 100) * (width < NARROW ? 0.8 : 1), naming);
     } catch (error) {
       console.error("score could not be drawn", error);
       return null;
     }
-  }, [sheet, width, zoom]);
+  }, [sheet, width, zoom, naming]);
   const broken = failed || systems === null;
   const ready = !broken && systems.length > 0;
   useEffect(() => onReady(ready), [onReady, ready]);
@@ -123,12 +125,12 @@ export function Score(props: {
           ))}
         </div>
       </div>
-      {printing && sheet && ready && <Printout sheet={sheet} name={`${job.title} - ${t.notes.parts[part]}`} heading={heading} onDone={onPrinted} />}
+      {printing && sheet && ready && <Printout sheet={sheet} naming={naming} name={`${job.title} - ${t.notes.parts[part]}`} heading={heading} onDone={onPrinted} />}
     </>
   );
 }
 
-const Heading = ({ title, facts }: { title: string; facts: string[] }) => (
+export const Heading = ({ title, facts }: { title: string; facts: string[] }) => (
   <header className="score-head">
     <h3>{title}</h3>
     <p>{facts.join(" · ")}</p>
@@ -147,9 +149,8 @@ const Line = memo(function Line({ system, now, onPick }: { system: System; now: 
   );
 });
 
-/** Only on paper: the whole score at the width of a page, while the print dialog is open. */
-function Printout({ sheet, name, heading, onDone }: { sheet: Sheet; name: string; heading: ReactNode; onDone: () => void }) {
-  const systems = useMemo(() => sheet.engrave(PRINT_WIDTH, PRINT_SCALE), [sheet]);
+/** Only on paper, while the print dialog is open. */
+export function PrintPage({ name, onDone, children }: { name: string; onDone: () => void; children: ReactNode }) {
   useEffect(() => {
     // The title becomes the file name when the user saves a PDF.
     const { title } = document;
@@ -161,11 +162,16 @@ function Printout({ sheet, name, heading, onDone }: { sheet: Sheet; name: string
       document.title = title;
     };
   }, [name, onDone]);
-  return createPortal(
-    <div className="printout">
+  return createPortal(<div className="printout">{children}</div>, document.body);
+}
+
+/** The whole score at the width of a page. */
+function Printout({ sheet, naming, name, heading, onDone }: { sheet: Sheet; naming: "tr" | "en"; name: string; heading: ReactNode; onDone: () => void }) {
+  const systems = useMemo(() => sheet.engrave(PRINT_WIDTH, PRINT_SCALE, naming), [sheet, naming]);
+  return (
+    <PrintPage name={name} onDone={onDone}>
       {heading}
       {systems.map((system) => <Line key={system.first} system={system} now={-1} />)}
-    </div>,
-    document.body,
+    </PrintPage>
   );
 }

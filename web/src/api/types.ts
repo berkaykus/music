@@ -121,8 +121,32 @@ export interface NoteFile {
   name: string;
   /** null: covers the whole song. */
   part: NotePart | null;
-  kind: "midi" | "musicxml" | "tab" | "info";
+  kind: "midi" | "musicxml" | "tab" | "chords" | "info";
   bytes: number;
+}
+
+/** Names come twice: as heard, and reduced to major, minor or "5". "N": no clear chord. */
+export interface Chord {
+  start: number;
+  end: number;
+  /** Position in `measure_starts`. */
+  measure: number;
+  /** Inside the measure, from 0. */
+  beat: number;
+  /** Can reach into the next measures. */
+  beats: number;
+  name_tr: string;
+  name_en: string;
+  /** Roman numeral; ends with "*" when the chord has a tone outside the key. */
+  degree: string;
+  simple_tr: string;
+  simple_en: string;
+  simple_degree: string;
+  /** 0..1, of the reduced and of the full name. */
+  confidence: number;
+  detail_confidence: number;
+  /** false: the full name is doubtful. */
+  sure: boolean;
 }
 
 export interface NotesSummary {
@@ -139,6 +163,10 @@ export interface NotesSummary {
   meter_is_guess: boolean;
   /** Start of every measure of the MusicXML files, in seconds; empty in results of an older version. */
   measure_starts: number[];
+  /** Beats of an incomplete first measure, which then has the number 0; 0 = none. */
+  pickup_beats: number;
+  /** Without gaps; empty in results of an older version. */
+  chords: Chord[];
   tuning_hz: number;
   tuning_cents: number;
   /** Always all three; 0 = nothing was written for it. */

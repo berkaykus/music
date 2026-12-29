@@ -13,6 +13,7 @@ from note_cases import FULL, RATE, drum_audio, drum_pattern, line, song
 from note_synth import render
 
 from stemlab.transcribe import (
+    Chord,
     Note,
     SongInfo,
     bass_positions,
@@ -230,6 +231,47 @@ def test_low_voice_gets_the_octave_clef(tmp_path, low, change):
     assert [p for *_, p in found] == [n.pitch for n in placed]  # perdeler duyulduğu gibi kalır
 
 
+def test_musicxml_chord_symbols(tmp_path):
+    info = grid_info(120, first=0.0, downbeat=0)
+    chords = [
+        Chord(0, 1, 2, "min", "min", 5, beat=0, beats=2),
+        Chord(1, 2, 9, "maj", "7sus4", beat=2, beats=2),
+        Chord(2, 2.5, 9, "maj", "7sus4", beat=4, beats=1),  # aynı ad yinelenmez
+        Chord(2.5, 4, 10, "maj", "maj7", beat=5, beats=3),
+        Chord(4, 6, None, beat=8, beats=4),
+        Chord(6, 8, 7, "min", "m7b5", beat=12, beats=4),
+    ]
+    notes = quantize([Note(2.0, 2.0, 60), Note(6.0, 2.0, 62)], info)
+    path = tmp_path / "a.musicxml"
+    write_musicxml(path, "Vokal", notes, info, chords=chords)
+    found, root = read_musicxml(path, info)  # ölçü uzunlukları bozulmaz
+    assert [(at, pitch) for at, _, pitch in found] == [(4, 60), (12, 62)]
+    symbols = []
+    for number, measure in enumerate(root.iterfind("part/measure")):
+        at = 0
+        for element in measure:
+            if element.tag == "note":
+                at += int(element.findtext("duration"))
+            elif element.tag == "harmony":
+                step = at + int(element.findtext("offset") or 0)
+                name = element.findtext("root/root-step") + element.find("kind").get("text")
+                symbols.append((number, step / 4, name, element.findtext("bass/bass-step")))
+    # Notanın içindeki değişim <offset> taşır; sus ise değişimde bölünür
+    assert symbols == [
+        (0, 0, "Dm", "F"), (0, 2, "A7sus4", None), (1, 1, "Bmaj7", None),
+        (2, 0, "CN.C.", None), (3, 0, "Gm7b5", None),
+    ]  # fmt: skip
+
+
+def test_midi_chord_markers(tmp_path):
+    info = grid_info(120, first=0.0, downbeat=0)
+    path = tmp_path / "a.mid"
+    write_midi(path, {"bas": quantize([Note(0, 1, 40)], info)}, info, [(0, "Rem"), (4, "Fa#m7")])
+    data = path.read_bytes()
+    assert b"\xff\x06\x03Rem" in data and b"\xff\x06\x05Fa#m7" in data
+    assert len(midi_notes(read_midi(path)[0][1])) == 1
+
+
 def test_measure_starts_match_the_written_measures(tmp_path):
     path = tmp_path / "a.musicxml"
     for info in (wobbly_info(), grid_info(downbeat=0), grid_info(beats_per_bar=3)):
@@ -356,15 +398,17 @@ def test_folder(stems, tmp_path):
     names = {p.name.removeprefix("Şarkı - 1 - ") for p in out.iterdir()}
     assert names == {
         "bas.mid", "bas.musicxml", "bas tab.txt", "vokal.mid", "vokal.musicxml", "davul.mid",
-        "davul.musicxml", "notalar.mid", "bilgi.txt",
+        "davul.musicxml", "notalar.mid", "akorlar.txt", "bilgi.txt",
     }  # fmt: skip
     assert result.info.key == "Mi minör"
     assert result.info.tempo == pytest.approx(100, rel=0.002)
-    assert len(read_midi(out / "Şarkı - 1 - notalar.mid")[0]) == 4
+    assert len(read_midi(out / "Şarkı - 1 - notalar.mid")[0]) == 5
     for part in ("bas", "vokal", "davul"):
         assert read_musicxml(out / f"Şarkı - 1 - {part}.musicxml", result.info)[0]
     text = (out / "Şarkı - 1 - bilgi.txt").read_text(encoding="utf-8")
-    assert "Mi minör" in text and "100.0 vuruş/dk" in text
+    assert "Mi minör" in text and "100.0 vuruş/dk" in text and "\nAkorlar  " in text
+    chart = (out / "Şarkı - 1 - akorlar.txt").read_text(encoding="utf-8")
+    assert result.chords and chart.startswith("Şarkı - 1 - akorlar\nTon: Mi minör")
     # İkinci çalıştırma var olan dosyaların üzerine yazmaz
     again = transcribe_folder(stems, out)["Şarkı - 1"]
     assert all(p.name.startswith("Şarkı - 1 (2) - ") for p in again.files)

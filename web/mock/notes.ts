@@ -1,5 +1,5 @@
 /** Made-up transcription result, in the shape of `GET /api/jobs/{id}/notes`. */
-import type { NoteFile, NotePart, NotesSummary } from "../src/api/types";
+import type { Chord, NoteFile, NotePart, NotesSummary } from "../src/api/types";
 
 const MEASURES = 34;
 const MEASURE_SECONDS = 1.875;
@@ -13,8 +13,36 @@ export function notesFiles(title: string): NoteFile[] {
       ...(part === "bas" ? [file("bas tab.txt", part, "tab", 16_300)] : []),
     ]),
     file("notalar.mid", null, "midi", 12_900),
+    file("akorlar.txt", null, "chords", 5200),
     file("bilgi.txt", null, "info", 1500),
   ];
+}
+
+/** [Turkish, letters, degree, beats, reduced names if different, doubtful], in 4/4. */
+type Symbol = [tr: string, en: string, degree: string, beats: number, simple?: [string, string, string], doubtful?: boolean];
+const RE: [string, string, string] = ["Rem", "Dm", "i"];
+const LA: [string, string, string] = ["La", "A", "V*"];
+const PROGRESSION: Symbol[] = [
+  ["Rem", "Dm", "i", 6], ["Rem7/Do", "Dm7/C", "i7", 2, RE],
+  ["Sibmaj7", "Bbmaj7", "VImaj7", 2, ["Sib", "Bb", "VI"]], ["Fa", "F", "III", 2], ["Lasus4", "Asus4", "Vsus4", 1, LA], ["La", "A", "V*", 3],
+  ["Rem", "Dm", "i", 4], ["Mim7b5", "Em7b5", "iiø7", 1, ["Midim", "Edim", "ii°"], true], ["La7", "A7", "V7*", 1, LA], ["Rem", "Dm", "i", 1], ["Do#dim7", "C#dim7", "♯vii°7*", 1, ["Do#dim", "C#dim", "♯vii°*"], true],
+];
+
+function mockChords(): Chord[] {
+  const chords: Chord[] = [];
+  const total = MEASURES * 4;
+  let at = 0;
+  const add = ([name_tr, name_en, degree, beats, simple = [name_tr, name_en, degree], doubtful = false]: Symbol) => {
+    const second = (beat: number) => (beat * MEASURE_SECONDS) / 4;
+    chords.push({
+      start: second(at), end: second(at + beats), measure: Math.floor(at / 4), beat: at % 4, beats, name_tr, name_en, degree,
+      simple_tr: simple[0], simple_en: simple[1], simple_degree: simple[2], confidence: 0.9, detail_confidence: doubtful ? 0.3 : 0.8, sure: !doubtful,
+    });
+    at += beats;
+  };
+  for (let i = 0; at + PROGRESSION[i % PROGRESSION.length]![3] <= total - 4; i++) add(PROGRESSION[i % PROGRESSION.length]!);
+  add(["N", "N", "N", total - at]);
+  return chords;
 }
 
 export const notesSummary = (title: string): NotesSummary => ({
@@ -27,6 +55,8 @@ export const notesSummary = (title: string): NotesSummary => ({
   meter: "4/4",
   meter_is_guess: true,
   measure_starts: Array.from({ length: MEASURES }, (_, i) => i * MEASURE_SECONDS),
+  pickup_beats: 0,
+  chords: mockChords(),
   tuning_hz: 442.31,
   tuning_cents: 9.1,
   parts: [{ name: "bas", count: 412 }, { name: "vokal", count: 268 }, { name: "davul", count: 1104 }],
@@ -100,12 +130,14 @@ export function notesXml(title: string, part: NotePart): string {
     `<clef>${drums ? "<sign>percussion</sign>" : bass ? "<sign>F</sign><line>4</line>" : "<sign>G</sign><line>2</line>"}</clef>` +
     `${bass ? `<staff-details>${tuning}</staff-details><transpose><chromatic>0</chromatic><octave-change>-1</octave-change></transpose>` : ""}</attributes>` +
     `<direction placement="above"><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>128</per-minute></metronome></direction-type><sound tempo="128"/></direction>`;
+  const harmony = (measure: number) =>
+    drums ? "" : ["Dm", "Dm", "Bb", "A"].map((name) => `<harmony><root><root-step>${name[0]}</root-step>${name[1] === "b" ? "<root-alter>-1</root-alter>" : ""}</root><kind text="${name === "Dm" ? "m" : ""}">${name === "Dm" ? "minor" : "major"}</kind></harmony>`)[measure % 4]!;
   const instruments = drums
     ? Object.entries(KIT).map(([id, kit]) => `<score-instrument id="P1-I${id}"><instrument-name>${kit[3]}</instrument-name></score-instrument>`).join("") +
       Object.keys(KIT).map((id) => `<midi-instrument id="P1-I${id}"><midi-channel>10</midi-channel><midi-unpitched>${Number(id) + 1}</midi-unpitched></midi-instrument>`).join("")
     : "";
   const bars = { bas: BASS, vokal: VOICE, davul: DRUMS }[part];
-  const measures = Array.from({ length: MEASURES }, (_, i) => `<measure number="${i + 1}">${i ? "" : attributes}${bars[i % bars.length]!.map(note).join("")}</measure>`);
+  const measures = Array.from({ length: MEASURES }, (_, i) => `<measure number="${i + 1}">${i ? "" : attributes}${harmony(i)}${bars[i % bars.length]!.map(note).join("")}</measure>`);
   const name = title.replace(/[&<>]/g, (c) => `&#${c.charCodeAt(0)};`);
   return `<?xml version="1.0" encoding="UTF-8"?>\n<score-partwise version="4.0"><work><work-title>${name}</work-title></work>` +
     `<part-list><score-part id="P1"><part-name>${part}</part-name>${instruments}</score-part></part-list><part id="P1">${measures.join("\n")}</part></score-partwise>`;

@@ -35,7 +35,7 @@ describe("file rows", () => {
       ["Bas", 412, ["midi", "musicxml", "tab"]],
       ["Vokal", 268, ["midi", "musicxml"]],
       ["Davul", 1104, ["midi", "musicxml"]],
-      ["Hepsi bir arada", null, ["midi", "info"]],
+      ["Hepsi bir arada", null, ["midi", "chords", "info"]],
     ]);
   });
 

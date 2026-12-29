@@ -7,6 +7,7 @@ hepsini bir kanal klasörü için yapar.
 
 from __future__ import annotations
 
+from .chords import Chord, simplify, transcribe_chords
 from .drums import transcribe_drum_mix, transcribe_drums
 from .folder import Transcription, transcribe_folder, transcribe_stems
 from .grid import (
@@ -26,6 +27,7 @@ from .types import KeyGuess, Note, QuantizedNote, SongInfo
 
 __all__ = [
     "BassTab",
+    "Chord",
     "KeyGuess",
     "Note",
     "QuantizedNote",
@@ -37,8 +39,10 @@ __all__ = [
     "grid_error",
     "monophonic",
     "quantize",
+    "simplify",
     "swings",
     "transcribe_bass",
+    "transcribe_chords",
     "transcribe_drum_mix",
     "transcribe_drums",
     "transcribe_folder",
