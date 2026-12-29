@@ -95,6 +95,32 @@ def test_errors(tmp_path, make_wav, capsys):
     assert "üretilmeyen" in capsys.readouterr().err
 
 
+def test_transcribe(tmp_path, capsys):
+    """Ayrılmış kanal klasöründen nota, tab ve bilgi dosyası yazılır; özet ekrana da basılır."""
+    import soundfile as sf
+
+    pytest.importorskip("librosa")
+    folder, out = tmp_path / "kanallar", tmp_path / "nota"
+    folder.mkdir()
+    rate = 22050
+    time = np.arange(int(0.45 * rate)) / rate
+    tones = []
+    for pitch in [45, 41, 43, 45, 38, 40, 45, 45] * 4:  # La minör, 120 vuruş/dk
+        wave = sum(np.sin(2 * np.pi * 440 * 2 ** ((pitch - 69) / 12) * h * time) / h
+                   for h in range(1, 6))  # fmt: skip
+        tones.append(np.pad(0.2 * wave * np.exp(-4 * time), (0, rate // 2 - len(time))))
+    sf.write(folder / "şarkı - bass.wav", np.concatenate(tones), rate)
+    command = ["transcribe", str(folder), "-o", str(out), "--raw-timing"]
+    assert cli.main(command) == 0
+    names = {p.name.removeprefix("şarkı - ") for p in out.iterdir()}
+    assert names == {"bas.mid", "bas.musicxml", "bas tab.txt", "notalar.mid", "bilgi.txt"}
+    printed = capsys.readouterr().out
+    assert "La minör" in printed
+    assert "32 nota" in printed
+    assert cli.main(["transcribe", str(tmp_path / "yok"), "-o", str(out)]) == 1
+    assert "Klasör bulunamadı" in capsys.readouterr().err
+
+
 def test_presets(capsys):
     assert cli.main(["presets"]) == 0
     assert "studio" in capsys.readouterr().out

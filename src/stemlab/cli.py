@@ -1,4 +1,4 @@
-"""Komut satırı: ``stemlab separate | serve | presets``."""
+"""Komut satırı: ``stemlab separate | transcribe | serve | presets``."""
 
 from __future__ import annotations
 
@@ -96,6 +96,22 @@ def _parser() -> argparse.ArgumentParser:
         help="mixdown için kanal kazancı; yinelenebilir",
     )  # fmt: skip
     sep.add_argument("--no-dither", action="store_true", help="16 bit'te dither uygulama")
+
+    notes = commands.add_parser(
+        "transcribe", help="ayrılmış kanallardan nota, bas tabı, ton ve tempo çıkar"
+    )
+    notes.add_argument(
+        "input", type=Path, help="'separate' çıktısı klasör (<şarkı> - <kanal>.wav/.flac)"
+    )
+    notes.add_argument("-o", "--output", type=Path, required=True, help="çıktı klasörü")
+    notes.add_argument(
+        "--grid", type=int, choices=(8, 16, 32), default=16,
+        help="nota yazımındaki en kısa değer: 1/8, 1/16 (varsayılan) ya da 1/32",
+    )  # fmt: skip
+    notes.add_argument(
+        "--raw-timing", action="store_true",
+        help="MIDI'de notaları ızgaraya oturtma, kayıttaki zamanlarıyla yaz",
+    )  # fmt: skip
 
     serve = commands.add_parser("serve", help="web arayüzünü ve HTTP API'yi başlat")
     serve.add_argument("--host", default="127.0.0.1")
@@ -288,6 +304,20 @@ def _separate(args: argparse.Namespace) -> int:
     return 0
 
 
+def _transcribe(args: argparse.Namespace) -> int:
+    from .transcribe import transcribe_folder
+
+    results = transcribe_folder(
+        args.input, args.output, args.grid, args.raw_timing,
+        progress=lambda message: print(message, file=sys.stderr, flush=True),
+    )  # fmt: skip
+    for result in results.values():
+        print(result.summary)
+        for path in result.files:
+            print(path)
+    return 0
+
+
 def _serve(args: argparse.Namespace) -> int:
     import uvicorn
 
@@ -323,6 +353,8 @@ def main(argv: list[str] | None = None) -> int:
             _use_gpu_pack()
         if args.command == "separate":
             return _separate(args)
+        if args.command == "transcribe":
+            return _transcribe(args)
         if args.command == "serve":
             return _serve(args)
         return _presets()
