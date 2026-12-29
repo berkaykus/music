@@ -3,12 +3,13 @@ import { ORIGINAL_PITCH, api } from "../api/client";
 import type { Job, PitchState, Stem } from "../api/types";
 import { MultitrackEngine, type EngineState } from "../audio/engine";
 import { childrenOf, dbToGain, mixLevels, rootsOf, stripOf, treeRows, type StripState, type TreeRow } from "../audio/mix";
-import { clock, khz } from "../lib/format";
+import { clock, khz, percent } from "../lib/format";
 import { loadMix, saveMix } from "../lib/mix-storage";
 import { describePitch, pitchText } from "../lib/pitch";
-import { useStemSave } from "../lib/save";
+import { useSave } from "../lib/save";
 import { t } from "../strings";
 import { ExportDialog } from "./ExportDialog";
+import { NotesPanel, useNotes } from "./Notes";
 import { PitchPanel, StemPitch, usePitch } from "./Pitch";
 import { SaveNotice } from "./SaveNotice";
 import { Fader } from "./Fader";
@@ -112,7 +113,7 @@ export function Mixer({ job, back }: { job: Job; back: ReactNode }) {
   const [master, setMaster] = useState(0);
   const [clipped, setClipped] = useState(false);
   const [exporting, setExporting] = useState(false);
-  const saver = useStemSave(job);
+  const saver = useSave(job);
   const pitch = usePitch(job);
   // The poll brings a new object every time; the audio only follows real changes.
   const versionKey = pitch.state && JSON.stringify(pitch.state.versions);
@@ -122,6 +123,9 @@ export function Mixer({ job, back }: { job: Job; back: ReactNode }) {
   // Open at first when there is something to show; from then on only the button decides.
   if (pitchOpen === null && pitch.state) setPitchOpen(!!pitchNow || pitch.state.state !== "idle");
   const showPitch = pitch.available && !!pitch.state && !!pitchOpen;
+  const notes = useNotes(job);
+  const [notesOpen, setNotesOpen] = useState(false);
+  const showNotes = !!notes.state && notesOpen;
   const peaks = usePeaks(job, versions);
   const { ref: engine, state } = useEngine(job, duration, versions);
 
@@ -211,6 +215,7 @@ export function Mixer({ job, back }: { job: Job; back: ReactNode }) {
       const target = e.target as HTMLElement;
       const player = engine.current;
       if (!player) return;
+      if (e.code !== "Space" && target.matches(".tab-text")) return; // these keys scroll it
       if (e.code === "Space") {
         const own = target.matches("button, a, input:not([type=range]), summary");
         if (own && !clicked?.contains(target)) return;
@@ -291,7 +296,7 @@ export function Mixer({ job, back }: { job: Job; back: ReactNode }) {
               type="button"
               className="icon-button"
               disabled={saver.busy}
-              onClick={() => void saver.save(stem)}
+              onClick={() => void saver.saveStem(stem)}
               aria-label={t.mixer.download(stem.label)}
               title={t.mixer.download(stem.label)}
             >
@@ -357,6 +362,11 @@ export function Mixer({ job, back }: { job: Job; back: ReactNode }) {
               {t.pitch.open(pitchNow)}
             </button>
           )}
+          {notes.state && (
+            <button type="button" className="button" aria-expanded={showNotes} onClick={() => setNotesOpen(!showNotes)}>
+              {t.notes.open(notes.running ? percent(notes.state.progress) : "")}
+            </button>
+          )}
           <button type="button" className="button" onClick={() => setMix((all) => Object.fromEntries(
             Object.entries(all).map(([name, s]) => [name, { level: 0, mute: false, solo: false, split: s.split }]),
           ))}>
@@ -373,6 +383,7 @@ export function Mixer({ job, back }: { job: Job; back: ReactNode }) {
       )}
 
       {showPitch && <PitchPanel job={job} pitch={pitch} />}
+      {showNotes && <NotesPanel job={job} notes={notes} shifted={!!pitchNow} saving={saver.busy} onSave={(file) => void saver.saveNotes(file)} />}
 
       <div className="desk" ref={desk}>
         <div className="ruler-row">

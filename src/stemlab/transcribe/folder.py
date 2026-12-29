@@ -63,6 +63,19 @@ def transcribe_folder(
     }
 
 
+def transcribe_stems(
+    song: str,
+    stems: dict[str, Path],
+    out_dir: Path,
+    grid: int = 16,
+    raw_timing: bool = False,
+    progress: Callable[[str], None] = lambda message: None,
+) -> Transcription:
+    """``transcribe_folder``'ın tek şarkılık hâli: kanal dosyaları ``{kanal: yol}`` verilir."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    return _transcribe_song(song, stems, out_dir, grid, raw_timing, progress)
+
+
 def _transcribe_song(
     song: str,
     stems: dict[str, Path],

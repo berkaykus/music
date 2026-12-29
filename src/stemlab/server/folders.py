@@ -228,28 +228,44 @@ def export_to_folder(
     request: FolderExportRequest,
     shifted: Mapping[str, ShiftedStem],
 ) -> FolderExportOut:
-    """Engelleyici. Dosyalar hedefin içindeki geçici klasörde yazılır, bitince taşınır."""
+    """Engelleyici. Seçilen kanalları klasöre yazar."""
     if not folder.is_dir():
         raise HTTPException(404, f"Klasör bulunamadı: {folder}")
     files, options = prepare_export(storage, job, request, shifted)
+    return write_to_folder(
+        storage, folder, options.base_name, lambda work: write_export(engine, files, work, options)
+    )
+
+
+def write_to_folder(
+    storage: Storage,
+    folder: Path,
+    base_name: str,
+    produce: Callable[[Path], tuple[list[Path], list[str]]],
+) -> FolderExportOut:
+    """``produce`` dosyaları hedefin içindeki geçici klasöre yazar; bitince taşınırlar."""
+    if not folder.is_dir():
+        raise HTTPException(404, f"Klasör bulunamadı: {folder}")
     _remove_stale_workdirs(folder, storage)
     workdir = folder / f".stemlab-{uuid.uuid4().hex[:8]}.tmp"
     placed: list[Path] = []
     try:
         workdir.mkdir()
-        outputs, warnings = write_export(engine, files, workdir, options)
+        outputs, warnings = produce(workdir)
         for output in outputs:
             placed.append(_place(output, folder))
     except BaseException as exc:
         # Neden, geçici dosyalar silinmeden saptanır (dolu disk silince boşalır).
-        reason = _folder_error(exc, folder, workdir, options.base_name)
+        reason = _folder_error(exc, folder, workdir, base_name)
         for path in placed:
             storage.janitor.discard(path)
+        if isinstance(exc, HTTPException):
+            raise
         if isinstance(exc, ValueError):
             raise HTTPException(422, f"Dışa aktarma seçenekleri uygun değil: {exc}") from exc
         if not isinstance(exc, Exception):
             raise
-        log.exception("Klasöre dışa aktarma başarısız: %s", job.id)
+        log.exception("Klasöre dışa aktarma başarısız: %s", folder)
         raise reason or HTTPException(500, "Dosyalar klasöre yazılamadı.") from exc
     finally:
         storage.janitor.discard(workdir, patience=1.0)

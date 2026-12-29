@@ -20,6 +20,7 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -138,6 +139,34 @@ def check_pitch(base: str, job: dict, main: list[str], original: np.ndarray) -> 
     assert status == 200 and not json.loads(data)["versions"], data[:300]
 
 
+def check_notes(base: str, job: dict) -> None:
+    """Notaları çıkarır; özeti, bir dosyayı ve ZIP'i denetler. Kısa yapay seste nota
+    içeriğinin anlamı yoktur, yalnız akış sınanır."""
+    url = f"{base}/api/jobs/{job['id']}/notes"
+    started = time.monotonic()
+    status, _, data = fetch(url, "POST")
+    assert status == 200, data[:300]
+    state = json.loads(data)
+    while state["state"] == "running":
+        if time.monotonic() - started > 600:
+            raise RuntimeError(f"nota çıkarma zamanında bitmedi: {state}")
+        time.sleep(0.5)
+        state = _request(url)
+    assert state["state"] == "ready", state
+    summary = state["summary"]
+    names = [file["name"] for file in summary["files"]]
+    for file in summary["files"]:
+        status, _, data = fetch(f"{url}/files/{urllib.parse.quote(file['name'])}")
+        assert status == 200 and len(data) == file["bytes"], (status, data[:300])
+        assert file["kind"] != "midi" or data.startswith(b"MThd"), data[:20]
+    status, _, data = fetch(f"{url}/zip")
+    assert status == 200 and zipfile.ZipFile(io.BytesIO(data)).namelist() == names, status
+    print(
+        f"nota: {time.monotonic() - started:.1f} sn; {summary['key']['name']}, "
+        f"{summary['tempo']:.1f} vuruş/dk, {len(names)} dosya"
+    )
+
+
 def main() -> int:
     # Çıktı başka bir programa aktarılırken Windows'un eski kod sayfası Türkçe harfleri yazamaz.
     for stream in (sys.stdout, sys.stderr):
@@ -158,6 +187,12 @@ def main() -> int:
     work = Path(tempfile.mkdtemp(prefix="stemlab smoke şarkı "))
     clip = work / "Güneşli Gün (deneme).wav"
     original = make_clip(clip, args.seconds)
+    # Gerçek kayıt gibi sönerek bitsin; tam düzeyde kesilen ses, nota çıkarmada son anda
+    # sahte bir vuruş oluşturur.
+    fade = min(len(original), 22050)
+    original[-fade:] *= np.linspace(1, 0, fade)[:, None]
+    sf.write(clip, original, 44100, subtype="PCM_24")
+    original = sf.read(clip, dtype="float64")[0]
     port = free_port()
     base = f"http://127.0.0.1:{port}"
     env = dict(os.environ, STEMLAB_DATA=str(work / "veri klasörü"))
@@ -226,6 +261,7 @@ def main() -> int:
             check_formats(base, job, work)
 
         check_pitch(base, job, main, original)
+        check_notes(base, job)
 
         status, _, _ = fetch(f"{base}/api/jobs/{job['id']}", "DELETE")
         assert status == 204, status

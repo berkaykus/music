@@ -115,6 +115,45 @@ export interface PitchState {
   versions: Record<string, string>;
 }
 
+export type NotePart = "bas" | "vokal" | "davul";
+
+export interface NoteFile {
+  name: string;
+  /** null: covers the whole song. */
+  part: NotePart | null;
+  kind: "midi" | "musicxml" | "tab" | "info";
+  bytes: number;
+}
+
+export interface NotesSummary {
+  key: { name: string; score: number };
+  /** 0..1, distance to the runner-up. */
+  key_confidence: number;
+  /** Runner-up keys, best first. */
+  alternatives: { name: string; score: number }[];
+  tempo: number;
+  /** The half or double reading that also fits. */
+  tempo_alternative: number | null;
+  tempo_steady: boolean;
+  meter: string;
+  meter_is_guess: boolean;
+  tuning_hz: number;
+  tuning_cents: number;
+  /** Always all three; 0 = nothing was written for it. */
+  parts: { name: NotePart; count: number }[];
+  warnings: string[];
+  files: NoteFile[];
+}
+
+/** `GET /api/jobs/{id}/notes` */
+export interface NotesState {
+  state: "idle" | "running" | "ready" | "error";
+  progress: number;
+  message: string;
+  /** The finished result; the previous one stays while it is made again. */
+  summary: NotesSummary | null;
+}
+
 /** `GET /api/system` */
 export interface System {
   version: string;

@@ -79,3 +79,15 @@ def test_stereo_and_silence():
     assert transcribe_drums({"kick": empty}, RATE) == transcribe_drum_mix(empty, RATE) == []
     with pytest.raises(ValueError, match="Bilinmeyen davul"):
         transcribe_drums({"zurna": audio}, RATE)
+
+
+def test_drum_hit_cut_off_at_the_end():
+    """Kayıt vuruş sürerken kesilse de çökme olmaz."""
+    rate = 44100
+    for extra in (0.005, 0.03, 0.04):
+        t = np.arange(int((4 + extra) * rate)) / rate
+        phase = t % 0.5
+        kick = (0.7 * np.exp(-phase * 25) * np.sin(2 * np.pi * 55 * phase)).astype(np.float32)
+        notes = transcribe_drums({"kick": kick}, rate)
+        assert len(notes) >= 7
+        assert all(note.start < len(kick) / rate for note in notes)

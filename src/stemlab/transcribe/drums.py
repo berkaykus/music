@@ -93,6 +93,11 @@ def _hits(signal: np.ndarray, band, floor_db: float, gap: float):
     if not len(frames):
         return np.zeros(0), np.zeros(0), np.zeros(0)
     times = refine_attack(signal, _RATE, frames * HOP_SECONDS, 0.02)
+    # Kayıt vuruş sürerken kesilmişse son tepe sinyalin dışına düşebilir.
+    inside = (times * _RATE).astype(int) < len(signal)
+    frames, times = frames[inside], times[inside]
+    if not len(frames):
+        return np.zeros(0), np.zeros(0), np.zeros(0)
     peaks = np.array(
         [np.abs(signal[int(t * _RATE) : int((t + 0.04) * _RATE) + 1]).max() for t in times]
     )

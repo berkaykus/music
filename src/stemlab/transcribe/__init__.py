@@ -8,7 +8,7 @@ hepsini bir kanal klasörü için yapar.
 from __future__ import annotations
 
 from .drums import transcribe_drum_mix, transcribe_drums
-from .folder import Transcription, transcribe_folder
+from .folder import Transcription, transcribe_folder, transcribe_stems
 from .grid import (
     BassTab,
     bass_positions,
@@ -43,6 +43,7 @@ __all__ = [
     "transcribe_drums",
     "transcribe_folder",
     "transcribe_melody",
+    "transcribe_stems",
     "write_midi",
     "write_musicxml",
 ]

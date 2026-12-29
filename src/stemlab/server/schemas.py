@@ -287,6 +287,51 @@ class PitchOut(BaseModel):
     versions: dict[str, str]  # sesi değişmiş kanal → adreste kullanılacak sürüm (?v=)
 
 
+class KeyOut(BaseModel):
+    name: str  # "Re minör"
+    score: float
+
+
+class NotePartOut(BaseModel):
+    name: Literal["bas", "vokal", "davul"]
+    count: int  # nota (davulda vuruş) sayısı; 0 = bu bölüm yazılmadı
+
+
+class NoteFileOut(BaseModel):
+    name: str  # indirme adresindeki ad
+    part: Literal["bas", "vokal", "davul"] | None  # None: şarkının tümü
+    kind: Literal["midi", "musicxml", "tab", "info"]
+    bytes: int
+
+
+class NotesSummary(BaseModel):
+    key: KeyOut
+    key_confidence: float  # 0..1, ikinci adaya göre fark
+    alternatives: list[KeyOut]  # iyiden kötüye
+    tempo: float  # dakikadaki vuruş
+    tempo_alternative: float | None  # yarım ya da iki kat okuma
+    tempo_steady: bool
+    meter: str  # "4/4"
+    meter_is_guess: bool
+    tuning_hz: float  # La4
+    tuning_cents: float
+    parts: list[NotePartOut]
+    warnings: list[str]
+    files: list[NoteFileOut]
+
+
+class NotesOut(BaseModel):
+    state: Literal["idle", "running", "ready", "error"]
+    progress: float
+    message: str
+    summary: NotesSummary | None  # hazır sonuç; yeniden çıkarılırken eskisi kalır
+
+
+class NotesFolderRequest(BaseModel):
+    folder: str
+    files: list[str] | None = None  # None = hepsi
+
+
 class FolderExportRequest(ExportRequest):
     folder: str
 

@@ -18,7 +18,13 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from fastapi.responses import (
+    FileResponse,
+    JSONResponse,
+    PlainTextResponse,
+    Response,
+    StreamingResponse,
+)
 from pydantic import ValidationError
 
 from stemlab import __version__, paths
@@ -26,9 +32,10 @@ from stemlab.types import DesktopBridge, Engine, ExportFormat
 
 from .device import DeviceProbe
 from .exports import run_export
-from .folders import DesktopFolders, export_to_folder
+from .folders import DesktopFolders, export_to_folder, write_to_folder
 from .guard import LocalRequestGuard, NoFraming
 from .jobs import JobEntry, JobManager, MissingFileError
+from .notes import NotesManager
 from .pitching import ORIGINAL, PitchManager
 from .previews import SOURCE_PREVIEW
 from .schemas import (
@@ -39,6 +46,8 @@ from .schemas import (
     HealthOut,
     Job,
     JobOptions,
+    NotesFolderRequest,
+    NotesOut,
     OpenFolderRequest,
     PeaksOut,
     PickedFolderOut,
@@ -46,7 +55,7 @@ from .schemas import (
     PitchSettings,
     PresetOut,
 )
-from .storage import Storage
+from .storage import Storage, safe_base_name
 from .system import GpuPackTask, build_system_router, system_folders
 from .uploads import receive_upload
 from .web import build_web_router, web_dist_dir
@@ -127,6 +136,7 @@ def create_app(
     storage = Storage(Path(data_dir) if data_dir else paths.data_dir())
     manager = JobManager(engine, storage)
     pitch = PitchManager(engine, storage, separating=manager.is_busy)
+    notes = NotesManager(storage)
     gpu_task = GpuPackTask()
     # torch yüklenince paketin durumu (etkin mi) değişmiş olabilir.
     device = DeviceProbe(engine, on_ready=gpu_task.status.invalidate)
@@ -143,6 +153,7 @@ def create_app(
         finally:
             await run_in_threadpool(gpu_task.stop)
             await run_in_threadpool(pitch.stop)
+            await run_in_threadpool(notes.stop)
             await run_in_threadpool(manager.stop)
 
     app = FastAPI(
@@ -158,7 +169,8 @@ def create_app(
     def is_busy() -> bool:
         """Pencere kapatılırken sorulur; süreç içinden, herhangi bir iş parçacığından."""
         exporting = folders is not None and folders.is_exporting()
-        return exporting or manager.is_busy() or pitch.is_busy() or gpu_task.is_busy()
+        working = manager.is_busy() or pitch.is_busy() or notes.is_busy()
+        return exporting or working or gpu_task.is_busy()
 
     app.state.is_busy = is_busy
     dev = os.environ.get("STEMLAB_DEV_CORS") == "1"
@@ -246,6 +258,7 @@ def create_app(
     @app.delete("/api/jobs/{job_id}", status_code=204)
     def delete_job(entry: Entry) -> Response:
         pitch.forget(entry.id)
+        notes.forget(entry.id)
         if not manager.delete(entry, DELETE_WAIT_SECONDS):
             raise HTTPException(404, "İş bulunamadı.")
         return Response(status_code=204)
@@ -334,6 +347,31 @@ def create_app(
     def cancel_pitch(job: DoneJob) -> PitchOut:
         return pitch.cancel(job)
 
+    # -- nota ---------------------------------------------------------------------------
+    @app.get("/api/jobs/{job_id}/notes")
+    def get_notes(job: DoneJob) -> NotesOut:
+        return notes.status(job)
+
+    @app.post("/api/jobs/{job_id}/notes")
+    def start_notes(job: DoneJob) -> NotesOut:
+        return notes.start(job)
+
+    @app.post("/api/jobs/{job_id}/notes/cancel")
+    def cancel_notes(job: DoneJob) -> NotesOut:
+        return notes.cancel(job)
+
+    @app.get("/api/jobs/{job_id}/notes/tab")
+    def notes_tab(job: DoneJob) -> PlainTextResponse:
+        return PlainTextResponse(notes.tab(job), headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/jobs/{job_id}/notes/files/{name}", response_class=FileResponse)
+    def notes_file(job: DoneJob, name: str) -> FileResponse:
+        return notes.download(job, name)
+
+    @app.get("/api/jobs/{job_id}/notes/zip", response_class=FileResponse)
+    def notes_zip(job: DoneJob) -> FileResponse:
+        return notes.archive(job)
+
     # -- sistem ve masaüstü -----------------------------------------------------------
     app.include_router(
         build_system_router(
@@ -372,6 +410,17 @@ def create_app(
             except HTTPException:
                 ensure_not_deleted(job)
                 raise
+
+        @app.post("/api/jobs/{job_id}/notes/to-folder", dependencies=needs_window)
+        def notes_to_folder(job: DoneJob, body: NotesFolderRequest) -> FolderExportOut:
+            folder = folders.require_picked(body.folder)
+            with folders.exporting():
+                return write_to_folder(
+                    storage,
+                    folder,
+                    safe_base_name(job.filename),
+                    lambda work: (notes.copy(job, body.files, work), []),
+                )
 
     # -- bilinmeyen /api yolları ve web arayüzü (en sonda) -----------------------------
     @app.api_route(

@@ -42,7 +42,8 @@ class _Voice:
     fall_db: float  # ataksız başlayan notada, öncekine göre bu kadar düşüş de artıktır
 
 
-_BASS = _Voice(8000, 23, 67, 0.35, 3.0, 35.0, 0.05, 2.0, 2.0, 0.02, 14.0, 8.0)
+# Üst sınır Sol telinin 20. perdesidir (Mi bemol 4): tabın yazabildiği en tiz nota.
+_BASS = _Voice(8000, 23, 63, 0.35, 3.0, 35.0, 0.05, 2.0, 2.0, 0.02, 14.0, 8.0)
 _MELODY = _Voice(16000, 40, 86, 0.6, 6.0, 35.0, 0.08, 4.0, 6.0, 0.03, 24.0, 15.0)
 
 

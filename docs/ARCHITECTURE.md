@@ -133,6 +133,13 @@ organ=Org, other_rest=Diğer (kalan). Tam liste `server/schemas.py` içindedir.
 | GET | `/api/jobs/{id}/pitch` | Ton ayarının durumu (aşağıda) |
 | PUT | `/api/jobs/{id}/pitch` | `{"semitones":{"vocals":2.0,…},"preserve_voice":true}` → durum. Bilinmeyen kanal ya da −12…+12 dışı değer → `422`. Üretim arka planda yürür; yeni ayar, süren üretimi iptal eder ama hâlâ gereken kanalları yeniden kullanır. |
 | POST | `/api/jobs/{id}/pitch/cancel` | Süren üretimi bırakır; çalınan ses eski ayarda kalır |
+| GET | `/api/jobs/{id}/notes` | Nota çıkarmanın durumu ve özeti (aşağıda) |
+| POST | `/api/jobs/{id}/notes` | Nota çıkarmayı başlatır → durum. Sürerken yeniden çağrılırsa bir şey değişmez; hazırken yeniden çıkarır. `librosa` yoksa `503`. |
+| POST | `/api/jobs/{id}/notes/cancel` | Süren üretimi bırakır; varsa önceki sonuç kalır |
+| GET | `/api/jobs/{id}/notes/tab` | Bas tabı, düz metin (tab yazılmadıysa `404`) |
+| GET | `/api/jobs/{id}/notes/files/{ad}` | Özetteki dosyalardan biri |
+| GET | `/api/jobs/{id}/notes/zip` | Nota dosyalarının tümü |
+| POST | `/api/jobs/{id}/notes/to-folder` | Yalnızca masaüstü: `{"folder","files":["…"]\|null}` → `export-to-folder` ile aynı yanıt; `null` = tümü |
 
 ```jsonc
 // POST /api/jobs/{id}/export gövdesi
@@ -174,6 +181,22 @@ kanal, 4 GB bellek payı içinde işlenir; ayırma sürerken bu sayı `max(1, ç
 Kitaplık çağrısı yarıda kesilemez: iptal edilen kanal arka planda biter ve atılır. Sunucu
 üretim sırasında kapanırsa eski ses geçerli kalır, durum `error` olur ve ayarın yeniden
 uygulanması istenir.
+
+### Nota çıkarma
+
+`stemlab.transcribe` işin özgün kanallarından (ton değişikliği yansımaz) bas, ana vokal ve davul
+notalarını, şarkının tonunu, temposunu, ölçüsünü ve akordunu çıkarır. Durum yanıtı:
+`{"state":"idle|running|ready|error","progress","message","summary"}`. `summary` hazır sonuçtur;
+yeniden çıkarma sürerken eskisi kalır: `key` ve `alternatives` (`{"name","score"}`),
+`key_confidence`, `tempo`, `tempo_alternative`, `tempo_steady`, `meter`, `meter_is_guess`,
+`tuning_hz`, `tuning_cents`, `parts` (`{"name":"bas|vokal|davul","count"}`), `warnings`,
+`files` (`{"name","part","kind":"midi|musicxml|tab|info","bytes"}`).
+
+Dosyalar geçici klasörde üretilir, bitince `jobs/<id>/notes/<sürüm>/` olarak taşınır; özet
+`jobs/<id>/notes.json` içindedir. Aynı anda tek şarkı işlenir (motor yaklaşık bir çekirdek
+kullanır), diğerleri sırada bekler. Üretim yalnızca aşama aralarında durabilir: iptal edilen
+çalışma arka planda aşamasını bitirir ve atılır. Sunucu üretim sırasında kapanırsa durum
+sonraki açılışta `error` olur.
 
 ### Sistem ve masaüstü uç noktaları
 

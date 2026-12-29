@@ -1,4 +1,4 @@
-import type { ExportRequest, FolderExport, FolderName, Health, Job, JobOptions, PitchSettings, PitchState, Preset, System } from "./types";
+import type { ExportRequest, FolderExport, FolderName, Health, Job, JobOptions, NotesState, PitchSettings, PitchState, Preset, System } from "./types";
 
 const BASE = "/api";
 
@@ -47,6 +47,7 @@ export interface Download {
 const jobPath = (id: string) => `/jobs/${encodeURIComponent(id)}`;
 /** The version of an unchanged stem. It is always sent, so an address never stands for two sounds. */
 export const ORIGINAL_PITCH = "0";
+const notesPath = (id: string) => `${jobPath(id)}/notes`;
 const stemPath = (id: string, stem: string) => `${jobPath(id)}/stems/${encodeURIComponent(stem)}`;
 
 export const api = {
@@ -68,6 +69,17 @@ export const api = {
   setPitch: async (id: string, settings: PitchSettings) =>
     (await putJson(`${jobPath(id)}/pitch`, settings)).json() as Promise<PitchState>,
   cancelPitch: async (id: string) => (await post(`${jobPath(id)}/pitch/cancel`)).json() as Promise<PitchState>,
+  notes: (id: string) => get<NotesState>(notesPath(id)),
+  startNotes: async (id: string) => (await post(notesPath(id))).json() as Promise<NotesState>,
+  cancelNotes: async (id: string) => (await post(`${notesPath(id)}/cancel`)).json() as Promise<NotesState>,
+  notesTab: async (id: string) => (await request(`${notesPath(id)}/tab`)).text(),
+  /** One file, or all of them as a ZIP. */
+  downloadNotes: async (id: string, file: string | null): Promise<Download> => {
+    const res = await request(`${notesPath(id)}/${file === null ? "zip" : `files/${encodeURIComponent(file)}`}`);
+    return { ...describe(res), blob: await res.blob() };
+  },
+  notesToFolder: async (id: string, file: string | null, folder: string) =>
+    (await post(`${notesPath(id)}/to-folder`, { folder, files: file === null ? null : [file] })).json() as Promise<FolderExport>,
   peaks: async (id: string, stem: string, points: number, version = ORIGINAL_PITCH) =>
     (await get<{ peaks: number[] }>(`${stemPath(id, stem)}/peaks?points=${points}&v=${version}`)).peaks,
   sourcePeaks: async (id: string, points: number) =>

@@ -2,7 +2,7 @@ import { useState } from "react";
 import { api } from "../api/client";
 import type { FolderName } from "../api/types";
 import { errorText } from "../lib/format";
-import type { StemSave } from "../lib/save";
+import type { SaveState } from "../lib/save";
 import { t } from "../strings";
 import { Icon } from "./ui";
 
@@ -35,19 +35,19 @@ export function Warnings({ list }: { list: string[] }) {
   );
 }
 
-/** Outcome of the per-stem save button, shown just above the transport. */
-export function SaveNotice({ state, onClose }: { state: StemSave; onClose: () => void }) {
+/** Outcome of a one-click save, shown just above the transport. */
+export function SaveNotice({ state, onClose }: { state: SaveState; onClose: () => void }) {
   const running = state.kind === "picking" || state.kind === "busy";
   return (
     <div className="save-notice" role="status">
       <div className="save-text">
         {state.kind === "picking" && t.save.picking}
-        {state.kind === "busy" && t.save.saving(state.stem.label)}
-        {state.kind === "error" && <span className="error-text">{t.save.failed(state.stem.label)} {state.message}</span>}
+        {state.kind === "busy" && t.save.saving(state.label)}
+        {state.kind === "error" && <span className="error-text">{t.save.failed(state.label)} {state.message}</span>}
         {state.kind === "done" && (state.folder ? t.save.written(state.file, state.folder) : t.save.downloaded(state.file))}
         {state.kind === "done" && <Warnings list={state.warnings} />}
       </div>
-      {running && <progress aria-label={t.save.saving(state.stem.label)} />}
+      {running && <progress aria-label={t.save.saving(state.label)} />}
       {state.kind === "done" && state.folder && <OpenFolderButton target={{ path: state.folder }} />}
       {!running && (
         <button type="button" className="icon-button" aria-label={t.export.close} onClick={onClose}>

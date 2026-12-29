@@ -9,6 +9,7 @@
  * {"pick":"cancel"}, {"pick":404} or {"pick":500} sets the answer of the folder dialog.
  * {"install":"fail"} makes the next pack installation fail.
  * {"pitch":"fail"} makes the next pitch change fail.
+ * {"notes":"fail"} makes the next note transcription fail; MOCK_NOTES_SECONDS sets its time.
  * MOCK_PITCH_SECONDS sets the time a pitch change takes.
  * MOCK_SECONDS sets the length of the generated song, MOCK_JOB_SECONDS the time a job takes.
  */
@@ -16,13 +17,16 @@ import { randomBytes } from "node:crypto";
 import { createReadStream, statSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Connect, Plugin } from "vite";
-import type { ExportRequest, Job, JobOptions, PitchSettings, PitchState, Preset, Stem, System } from "../src/api/types";
+import type { ExportRequest, Job, JobOptions, NotesState, PitchSettings, PitchState, Preset, Stem, System } from "../src/api/types";
+import { notesFiles, notesSummary, notesTab } from "./notes.ts";
 import { CHILDREN, MAIN, RATE, encode, preview, samples } from "./synth.ts";
 
 const SECONDS = Number(process.env.MOCK_SECONDS ?? 64);
 const JOB_SECONDS = Number(process.env.MOCK_JOB_SECONDS ?? 9);
 
 const PITCH_SECONDS = Number(process.env.MOCK_PITCH_SECONDS ?? 4);
+
+const NOTES_SECONDS = Number(process.env.MOCK_NOTES_SECONDS ?? 6);
 
 const LABELS: Record<string, [string, string]> = {
   vocals: ["Vokal", "#e879f9"],
@@ -306,6 +310,59 @@ async function pitchApi(req: IncomingMessage, res: ServerResponse, job: Job, can
   return json(res, 200, pitchOf(job).state);
 }
 
+interface NotesRun { started: number | null; ready: boolean; error: string }
+const noteRuns = new Map<string, NotesRun>();
+let failNotes = false;
+
+const NOTE_STAGES: [from: number, message: string][] = [
+  [0.82, "Davul notaları yazılıyor"], [0.67, "Vokal notaları yazılıyor"], [0.55, "Bas notaları yazılıyor"], [0, "Ton, tempo ve ölçü bulunuyor"],
+];
+
+function notesOf(job: Job): { run: NotesRun; state: NotesState } {
+  const run = noteRuns.get(job.id) ?? { started: null, ready: false, error: "" };
+  noteRuns.set(job.id, run);
+  const progress = run.started === null ? 0 : (Date.now() - run.started) / 1000 / NOTES_SECONDS;
+  if (run.started !== null && failNotes && progress > 0.6) {
+    failNotes = false;
+    Object.assign(run, { started: null, error: "Nota çıkarılamadı: Ses dosyası okunamadı." });
+  } else if (progress >= 1) Object.assign(run, { started: null, ready: true });
+  const running = run.started !== null;
+  return {
+    run,
+    state: {
+      state: running ? "running" : run.error ? "error" : run.ready ? "ready" : "idle",
+      progress: running ? progress : run.ready && !run.error ? 1 : 0,
+      message: running ? NOTE_STAGES.find(([from]) => progress >= from)![1] : run.error,
+      summary: run.ready ? notesSummary(job.title) : null,
+    },
+  };
+}
+
+async function notesApi(req: IncomingMessage, res: ServerResponse, job: Job, rest: string) {
+  const { run, state } = notesOf(job);
+  if (rest === "" && req.method === "GET") return json(res, 200, state);
+  if (rest === "" || rest === "cancel") {
+    if (rest) Object.assign(run, { started: null, error: "" });
+    else if (run.started === null) Object.assign(run, { started: Date.now(), error: "" });
+    return json(res, 200, notesOf(job).state);
+  }
+  if (rest === "to-folder" && !system.desktop) return json(res, 404, { detail: "Bu işlem yalnızca masaüstü uygulamasında kullanılabilir." });
+  if (!run.ready) return json(res, 409, { detail: "Bu şarkının notaları henüz çıkarılmadı." });
+  if (rest === "tab") return res.writeHead(200, { "content-type": "text/plain; charset=utf-8" }).end(notesTab(job.title));
+  if (rest === "zip") return attachment(res, `${job.title} - notalar.zip`, "application/zip", EMPTY_ZIP);
+  const names = notesFiles(job.title).map((f) => f.name);
+  if (rest === "to-folder") {
+    const body = JSON.parse((await readBody(req)).toString()) as { folder: string; files: string[] | null };
+    if (!folders.has(body.folder)) return json(res, 403, { detail: "Bu klasör bu oturumda seçilmedi. Önce klasörü seçin." });
+    return json(res, 200, { folder: body.folder, files: body.files ?? names, warnings: [] });
+  }
+  const name = decodeURIComponent(rest.replace(/^files\//, ""));
+  if (!names.includes(name)) return json(res, 404, { detail: "Böyle bir nota dosyası yok." });
+  return attachment(res, name, "application/octet-stream", Buffer.from(name.endsWith("tab.txt") ? notesTab(job.title) : name));
+}
+
+const EMPTY_ZIP = Buffer.concat([Buffer.from("PK\x05\x06"), Buffer.alloc(18)]);
+
 const readBody = (req: IncomingMessage) =>
   new Promise<Buffer>((resolve, reject) => {
     const parts: Buffer[] = [];
@@ -350,10 +407,11 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
   const method = req.method ?? "GET";
   if (path === "/health") return json(res, 200, { status: "ok", version: "0.1.0", device: system.device, device_name: system.device_name, backend: "mock" });
   if (path === "/__mock") {
-    const { gpu_pack, disk, install: next, pick: answer, pitch, ...rest } = JSON.parse((await readBody(req)).toString());
+    const { gpu_pack, disk, install: next, pick: answer, pitch, notes, ...rest } = JSON.parse((await readBody(req)).toString());
     pick = answer ?? "ok";
     failInstall = next === "fail";
     failPitch = pitch === "fail";
+    failNotes = notes === "fail";
     clearInterval(install);
     Object.assign(system, rest);
     Object.assign(system.disk, disk);
@@ -416,6 +474,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
     return json(res, 200, { points, peaks: peaksOf("source", points) });
   }
   if (rest === "pitch" || rest === "pitch/cancel") return pitchApi(req, res, job, rest !== "pitch");
+  if (rest === "notes" || rest.startsWith("notes/")) return notesApi(req, res, job, rest.slice("notes/".length));
   const part = /^stems\/(\w+)\/(audio|peaks|download)$/.exec(rest);
   if (part) {
     const [, name, kind] = part as unknown as [string, string, string];
@@ -467,7 +526,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
     }
     if (warnings.length) res.setHeader("x-stemlab-warnings", encodeURIComponent(JSON.stringify(warnings)));
     if (body.layout === "separate" && body.stems.length !== 1)
-      return attachment(res, `${job.title}.zip`, "application/zip", Buffer.concat([Buffer.from("PK\x05\x06"), Buffer.alloc(18)]));
+      return attachment(res, `${job.title}.zip`, "application/zip", EMPTY_ZIP);
     return attachment(res, `${job.title}.${body.format}`, "application/octet-stream", Buffer.alloc(4096));
   }
   return json(res, 404, { detail: "Not Found" });
