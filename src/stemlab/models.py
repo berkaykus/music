@@ -1,4 +1,4 @@
-"""Kullanılan ayırma modelleri ve özellikleri."""
+"""Kullanılan ayırma ve nota modelleri, özellikleri."""
 
 from __future__ import annotations
 
@@ -156,5 +156,26 @@ MODELS: dict[str, ModelSpec] = {
         ),
         network=_MEGA_NETWORK,
         chunk=1723 * 512,  # yayımlanan 882000'e en yakın STFT adımı katı
+    ),
+}
+
+_NOTES = (
+    "https://huggingface.co/xavriley/midi-transcription-models/resolve/"
+    "b7bec65a2b860aca72856b0feef58b5df407b777/"
+)
+# Nota çıkarma ağları (``transcribe/crnn.py``). Ölçülen nota başlangıcı F1'i, ayrılmış kanalda:
+# gitar 0,90, piyano 0,92.
+NOTE_MODELS: dict[str, ModelFile] = {
+    "gitar": ModelFile(
+        "guitar-fl.pth",
+        _NOTES + "guitar-fl.pth",
+        98916957,
+        "50d93dba89bdd3401849bc735614478e83d9f46d21fa3f71d8aca5acc0a52028",
+    ),
+    "piyano": ModelFile(
+        "piano_kroma.safetensors",
+        _NOTES + "piano_kroma.safetensors",
+        49360574,
+        "a7fe08f27c6257faad8ceb95eb212832826abcb975ee48aafb1590775f974a43",
     ),
 }

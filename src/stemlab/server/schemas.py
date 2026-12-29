@@ -292,14 +292,17 @@ class KeyOut(BaseModel):
     score: float
 
 
+NotePart = Literal["bas", "vokal", "davul", "gitar", "piyano"]
+
+
 class NotePartOut(BaseModel):
-    name: Literal["bas", "vokal", "davul"]
+    name: NotePart
     count: int  # nota (davulda vuruş) sayısı; 0 = bu bölüm yazılmadı
 
 
 class NoteFileOut(BaseModel):
     name: str  # indirme adresindeki ad
-    part: Literal["bas", "vokal", "davul"] | None  # None: şarkının tümü
+    part: NotePart | None  # None: şarkının tümü
     kind: Literal["midi", "musicxml", "tab", "chords", "info"]
     bytes: int
 
@@ -338,7 +341,7 @@ class NotesSummary(BaseModel):
     chords: list[ChordOut] = []  # aralıksız; önceki sürümün sonuçlarında boş
     tuning_hz: float  # La4
     tuning_cents: float
-    parts: list[NotePartOut]
+    parts: list[NotePartOut]  # gitar ve piyano yalnız yazıldıysa
     warnings: list[str]
     files: list[NoteFileOut]
 
@@ -348,6 +351,13 @@ class NotesOut(BaseModel):
     progress: float
     message: str
     summary: NotesSummary | None  # hazır sonuç; yeniden çıkarılırken eskisi kalır
+
+
+class NotesRequest(BaseModel):
+    """Kanal yoksa ya da boşsa seçenek etkisizdir. İkisi de ilk kullanımda model indirir."""
+
+    guitar: bool = True
+    piano: bool = True
 
 
 class NotesFolderRequest(BaseModel):

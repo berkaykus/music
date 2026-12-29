@@ -31,7 +31,8 @@ class FakeTranscribe:
         self.active = self.most = 0
         self.error: BaseException | None = None
 
-    def __call__(self, song, stems, out_dir, progress):
+    def __call__(self, song, stems, out_dir, progress, **options):
+        self.options = options
         self.calls.append((song, set(stems)))
         assert all(path.is_file() for path in stems.values())
         self.active += 1
@@ -90,8 +91,8 @@ def url(job, path: str = "") -> str:
     return f"/api/jobs/{job['id']}/notes{path}"
 
 
-def start(client, job) -> dict:
-    response = client.post(url(job))
+def start(client, job, options=None) -> dict:
+    response = client.post(url(job), json=options)
     assert response.status_code == 200, response.text
     return response.json()
 
@@ -202,7 +203,7 @@ def test_start_is_idempotent_while_running(client, fake):
     start(client, job)
     wait_for(lambda: "Bas" in client.get(url(job)).json()["message"])
     found = start(client, job)
-    assert found["state"] == "running" and 0.5 < found["progress"] < 1
+    assert found["state"] == "running" and 0.05 < found["progress"] < 1
     assert client.app.state.is_busy() is True
     fake.gate.set()
     assert settled(client, job)["state"] == "ready"
@@ -366,8 +367,59 @@ def test_real_transcriber(client, data_dir):
     found = ready(client, job)["summary"]
     assert found["key"]["name"].split()[-1] in ("majör", "minör") and found["alternatives"]
     counts = {p["name"]: p["count"] for p in found["parts"]}
+    assert set(counts) == {"bas", "vokal", "davul", "gitar", "piyano"}
     assert all(counts.values()), counts
     kinds = {(f["part"], f["kind"]) for f in found["files"]}
     assert {("bas", "midi"), ("bas", "musicxml"), ("bas", "tab"), ("vokal", "midi")} <= kinds
-    assert {(None, "midi"), (None, "info")} <= kinds
+    assert {("gitar", "midi"), ("gitar", "musicxml"), ("gitar", "tab")} <= kinds
+    assert {("piyano", "midi"), ("piyano", "musicxml"), (None, "midi"), (None, "info")} <= kinds
     assert "Akort" in client.get(url(job, "/tab")).text
+    assert "gitar tabı" in client.get(url(job, "/tab?part=gitar")).text
+    assert client.get(url(job, "/tab?part=davul")).status_code == 422
+    start(client, job, {"guitar": False, "piano": True})
+    parts = {p["name"] for p in settled(client, job)["summary"]["parts"]}
+    assert parts == {"bas", "vokal", "davul", "piyano"}
+    assert client.get(url(job, "/tab?part=gitar")).status_code == 404
+
+
+def test_progress_covers_the_long_stages(client, fake):
+    """Gitar ve piyano istenince ilerlemenin çoğu onlarındır; indirme iletisi gösterilir."""
+    job = done_job(client)
+    steps = [("ton", None), ("davul", None), ("gitar", None), ("gitar", 0.5), ("piyano", 0.5)]
+    seen, reached, go = [], threading.Semaphore(0), threading.Semaphore(0)
+
+    def slow(song, stems, out_dir, progress, **options):
+        for stage, fraction in steps:
+            progress(f"{song}: {stage}", fraction)
+            if stage == "gitar" and fraction is None:
+                progress(f"{song}: model indiriliyor (%20, 99 MB)…")
+            reached.release()
+            go.acquire()
+        return FakeTranscribe.__call__(fake, song, stems, out_dir, progress, **options)
+
+    notes.transcribe_stems, before = slow, notes.transcribe_stems
+    try:
+        start(client, job)
+        for _ in steps:
+            assert reached.acquire(timeout=30)
+            found = client.get(url(job)).json()
+            seen.append((found["message"], round(found["progress"], 2)))
+            go.release()
+    finally:
+        notes.transcribe_stems = before
+    assert settled(client, job)["state"] == "ready"
+    texts, values = zip(*seen, strict=True)
+    assert texts[2] == "Model indiriliyor (%20, 99 MB)…"
+    assert texts[3:] == ("Gitar notaları yazılıyor", "Piyano notaları yazılıyor")
+    assert list(values) == sorted(values) and values[2:] == (0.1, 0.33, 0.78)
+
+
+def test_guitar_and_piano_are_optional(client, fake):
+    job = done_job(client)
+    ready(client, job)
+    assert fake.options["guitar"] and fake.options["piano"]
+    start(client, job, {"guitar": False})
+    settled(client, job)
+    assert not fake.options["guitar"] and fake.options["piano"]
+    assert fake.options["threads"]() >= 1
+    assert client.post(url(job), json={"guitar": "belki"}).status_code == 422

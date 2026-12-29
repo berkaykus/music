@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { notesSummary } from "../mock/notes.ts";
 import type { NotesSummary } from "../src/api/types";
-import { fileRows, noteFacts } from "../src/lib/notes";
+import { extraTime, fileRows, noteFacts, slowParts } from "../src/lib/notes";
 
 const summary = (patch: Partial<NotesSummary> = {}): NotesSummary => ({ ...notesSummary("şarkı"), ...patch });
 const facts = (patch?: Partial<NotesSummary>) => noteFacts(summary(patch)).map(({ value, note }) => [value, note]);
@@ -35,6 +35,8 @@ describe("file rows", () => {
       ["Bas", 412, ["midi", "musicxml", "tab"]],
       ["Vokal", 268, ["midi", "musicxml"]],
       ["Davul", 1104, ["midi", "musicxml"]],
+      ["Gitar", 930, ["midi", "musicxml", "tab"]],
+      ["Piyano", 645, ["midi", "musicxml"]],
       ["Hepsi bir arada", null, ["midi", "chords", "info"]],
     ]);
   });
@@ -46,5 +48,27 @@ describe("file rows", () => {
       parts: parts.map((p) => (p.name === "vokal" ? { ...p, count: 0 } : p)),
     }))[1]!;
     expect([row.count, row.files]).toEqual([0, []]);
+  });
+});
+
+describe("parts that take long", () => {
+  const stems = [{ name: "bass", silent: false }, { name: "guitar", silent: false }, { name: "piano", silent: true }];
+
+  it("are offered only when the stem has sound", () => {
+    expect(slowParts(stems)).toEqual(["guitar"]);
+    expect(slowParts(stems.map((s) => ({ ...s, silent: false })))).toEqual(["guitar", "piano"]);
+    expect(slowParts([])).toEqual([]);
+  });
+
+  it("tell the extra time of those that are wanted", () => {
+    const both = { guitar: true, piano: true };
+    expect(extraTime(240, ["guitar", "piano"], both)).toBe("Yaklaşık 2,5 dakika");
+    expect(extraTime(240, ["guitar", "piano"], { ...both, piano: false })).toBe("Yaklaşık 1,5 dakika");
+    expect(extraTime(240, ["guitar"], { ...both, guitar: false })).toBe("");
+  });
+
+  it("are missing from the files when they were left out", () => {
+    const rows = fileRows(notesSummary("şarkı", { guitar: false, piano: true }));
+    expect(rows.map((r) => r.part)).toEqual(["bas", "vokal", "davul", "piyano", null]);
   });
 });

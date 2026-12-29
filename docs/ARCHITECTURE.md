@@ -66,6 +66,7 @@ kullanır. Kurallar (hizalama, toplam = miks) bu ayırıcıda da geçerlidir.
 ```
 stemlab separate sarki.mp3 -o cikti/ --preset studio --split-drums --format wav --bit-depth 24
 stemlab separate sarki.mp3 -o cikti/ --auto --pitch -2      # otomatik bölme, 2 yarım ton pes
+stemlab transcribe cikti/ -o notalar/ --no-piano --fewer-notes   # ayrılmış kanallardan nota
 stemlab serve --host 127.0.0.1 --port 8000
 stemlab presets
 ```
@@ -134,9 +135,9 @@ organ=Org, other_rest=Diğer (kalan). Tam liste `server/schemas.py` içindedir.
 | PUT | `/api/jobs/{id}/pitch` | `{"semitones":{"vocals":2.0,…},"preserve_voice":true}` → durum. Bilinmeyen kanal ya da −12…+12 dışı değer → `422`. Üretim arka planda yürür; yeni ayar, süren üretimi iptal eder ama hâlâ gereken kanalları yeniden kullanır. |
 | POST | `/api/jobs/{id}/pitch/cancel` | Süren üretimi bırakır; çalınan ses eski ayarda kalır |
 | GET | `/api/jobs/{id}/notes` | Nota çıkarmanın durumu ve özeti (aşağıda) |
-| POST | `/api/jobs/{id}/notes` | Nota çıkarmayı başlatır → durum. Sürerken yeniden çağrılırsa bir şey değişmez; hazırken yeniden çıkarır. `librosa` yoksa `503`. |
+| POST | `/api/jobs/{id}/notes` | Nota çıkarmayı başlatır → durum. İsteğe bağlı gövde: `{"guitar":true,"piano":true}`. Sürerken yeniden çağrılırsa bir şey değişmez; hazırken yeniden çıkarır. `librosa` yoksa `503`. |
 | POST | `/api/jobs/{id}/notes/cancel` | Süren üretimi bırakır; varsa önceki sonuç kalır |
-| GET | `/api/jobs/{id}/notes/tab` | Bas tabı, düz metin (tab yazılmadıysa `404`) |
+| GET | `/api/jobs/{id}/notes/tab?part=bas` | `bas` ya da `gitar` tabı, düz metin (tab yazılmadıysa `404`) |
 | GET | `/api/jobs/{id}/notes/files/{ad}` | Özetteki dosyalardan biri |
 | GET | `/api/jobs/{id}/notes/zip` | Nota dosyalarının tümü |
 | POST | `/api/jobs/{id}/notes/to-folder` | Yalnızca masaüstü: `{"folder","files":["…"]\|null}` → `export-to-folder` ile aynı yanıt; `null` = tümü |
@@ -191,7 +192,7 @@ yeniden çıkarma sürerken eskisi kalır: `key` ve `alternatives` (`{"name","sc
 `key_confidence`, `tempo`, `tempo_alternative`, `tempo_steady`, `meter`, `meter_is_guess`,
 `measure_starts` (MusicXML'deki ölçülerin kayıttaki başları, saniye; önceki sürümün sonuçlarında boş),
 `pickup_beats` (eksik ilk ölçünün vuruşu; 0'dan büyükse ilk ölçü 0 numaradır), `chords`,
-`tuning_hz`, `tuning_cents`, `parts` (`{"name":"bas|vokal|davul","count"}`), `warnings`,
+`tuning_hz`, `tuning_cents`, `parts` (`{"name","count"}`; `bas`, `vokal`, `davul` her zaman, `gitar` ve `piyano` yalnız yazıldıysa), `warnings`,
 `files` (`{"name","part","kind":"midi|musicxml|tab|chords|info","bytes"}`).
 
 `chords` aralıksız akor listesidir (önceki sürümün sonuçlarında boş): `start`, `end`, `measure`
@@ -202,10 +203,26 @@ diğer kanalının tayf tepelerinden ses sınıfları, bas notalarından kök ve
 katılmaz. Ayrıntısı kuşkulu akor (`sure: false`) çizelgede "?" ile, MusicXML ve MIDI'de sade
 adıyla yazılır. MusicXML'de bas ve vokal `<harmony>`, `notalar.mid` "akor" izi ve işaretler taşır.
 
+**Gitar ve piyano** (`polyphonic.py`, `crnn.py`) hazır eğitilmiş ağlarla çözülür: ses 16 kHz'e
+indirilir, 10 saniyelik pencerelerden her birinin ortadaki 8 saniyesi kullanılır, ağın başlangıç,
+bitiş, süre ve şiddet eğrilerinden notalar okunur. Ağlar yalnız işlemcide çalışır. Adresler, boyutlar
+ve SHA-256 özetleri `models.py` içindeki `NOTE_MODELS` sözlüğündedir; dosyalar ilk kullanımda ayırma
+modelleriyle aynı yoldan iner. `.pth` dosyası yalnız `weights_only=True` ve izin verilen türler
+listesiyle açılır. Model inemezse ya da `torch` yoksa diğer partiler yine yazılır, nedeni
+`warnings` içinde söylenir. Ağlar çekirdeklerin yarısını, en çok 4'ünü kullanır; ayırma sürerken
+çekirdeklerin dörtte birine iner. `STEMLAB_BACKEND=fake` iken yerlerine `standin.py` çalışır.
+
+Gitar tabı (`fretboard.py`) en az zorlanan parmak konumlarını arar: tel başına bir nota, 0–22. perde,
+basılan perdeler arasında en çok 4 fark. Sığmayan nota tab ve notadan çıkarılır, MIDI'de kalır;
+sayısı uyarıda yazar. Piyano (`piano.py`) iki ele bölünür. İki partide de nota süreleri okunaklı
+olsun diye aynı portedeki sonraki başlangıca kadar kısaltılır; MIDI özgün süreyi taşır. MusicXML'de
+gitar bir oktav yukarı yazılır (bas gibi) ve tel/perde bilgisi taşır; piyano `<staves>2</staves>`
+ve `<backup>` kullanır.
+
 Dosyalar geçici klasörde üretilir, bitince `jobs/<id>/notes/<sürüm>/` olarak taşınır; özet
 `jobs/<id>/notes.json` içindedir. Aynı anda tek şarkı işlenir (motor yaklaşık bir çekirdek
-kullanır), diğerleri sırada bekler. Üretim yalnızca aşama aralarında durabilir: iptal edilen
-çalışma arka planda aşamasını bitirir ve atılır. Sunucu üretim sırasında kapanırsa durum
+kullanır), diğerleri sırada bekler. İptal, aşama aralarında ve gitar ile
+piyanoda pencere aralarında uygulanır; o ana kadarki çalışma atılır. Sunucu üretim sırasında kapanırsa durum
 sonraki açılışta `error` olur.
 
 ### Sistem ve masaüstü uç noktaları

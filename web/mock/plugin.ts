@@ -17,7 +17,7 @@ import { randomBytes } from "node:crypto";
 import { createReadStream, statSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Connect, Plugin } from "vite";
-import type { ExportRequest, Job, JobOptions, NotesState, PitchSettings, PitchState, Preset, Stem, System } from "../src/api/types";
+import type { ExportRequest, Job, JobOptions, NotePart, NotesOptions, NotesState, PitchSettings, PitchState, Preset, Stem, System } from "../src/api/types";
 import { notesFiles, notesSummary, notesTab, notesXml } from "./notes.ts";
 import { CHILDREN, MAIN, RATE, encode, preview, samples } from "./synth.ts";
 
@@ -310,22 +310,23 @@ async function pitchApi(req: IncomingMessage, res: ServerResponse, job: Job, can
   return json(res, 200, pitchOf(job).state);
 }
 
-interface NotesRun { started: number | null; ready: boolean; error: string }
+interface NotesRun { started: number | null; ready: boolean; error: string; options: NotesOptions; made: NotesOptions }
 const noteRuns = new Map<string, NotesRun>();
 let failNotes = false;
 
 const NOTE_STAGES: [from: number, message: string][] = [
-  [0.82, "Davul notaları yazılıyor"], [0.67, "Vokal notaları yazılıyor"], [0.55, "Bas notaları yazılıyor"], [0, "Ton, tempo ve ölçü bulunuyor"],
+  [0.8, "Piyano notaları yazılıyor"], [0.45, "Gitar notaları yazılıyor"], [0.4, "Model indiriliyor (%40, 99 MB)…"],
+  [0.35, "Davul notaları yazılıyor"], [0.25, "Vokal notaları yazılıyor"], [0.15, "Bas notaları yazılıyor"], [0, "Ton, tempo ve ölçü bulunuyor"],
 ];
 
 function notesOf(job: Job): { run: NotesRun; state: NotesState } {
-  const run = noteRuns.get(job.id) ?? { started: null, ready: false, error: "" };
+  const run = noteRuns.get(job.id) ?? { started: null, ready: false, error: "", options: { guitar: true, piano: true }, made: { guitar: true, piano: true } };
   noteRuns.set(job.id, run);
   const progress = run.started === null ? 0 : (Date.now() - run.started) / 1000 / NOTES_SECONDS;
   if (run.started !== null && failNotes && progress > 0.6) {
     failNotes = false;
     Object.assign(run, { started: null, error: "Nota çıkarılamadı: Ses dosyası okunamadı." });
-  } else if (progress >= 1) Object.assign(run, { started: null, ready: true });
+  } else if (progress >= 1) Object.assign(run, { started: null, ready: true, made: run.options });
   const running = run.started !== null;
   return {
     run,
@@ -333,7 +334,7 @@ function notesOf(job: Job): { run: NotesRun; state: NotesState } {
       state: running ? "running" : run.error ? "error" : run.ready ? "ready" : "idle",
       progress: running ? progress : run.ready && !run.error ? 1 : 0,
       message: running ? NOTE_STAGES.find(([from]) => progress >= from)![1] : run.error,
-      summary: run.ready ? notesSummary(job.title) : null,
+      summary: run.ready ? notesSummary(job.title, run.made) : null,
     },
   };
 }
@@ -343,22 +344,25 @@ async function notesApi(req: IncomingMessage, res: ServerResponse, job: Job, res
   if (rest === "" && req.method === "GET") return json(res, 200, state);
   if (rest === "" || rest === "cancel") {
     if (rest) Object.assign(run, { started: null, error: "" });
-    else if (run.started === null) Object.assign(run, { started: Date.now(), error: "" });
+    else if (run.started === null) Object.assign(run, { started: Date.now(), error: "", options: JSON.parse((await readBody(req)).toString() || '{"guitar":true,"piano":true}') });
     return json(res, 200, notesOf(job).state);
   }
   if (rest === "to-folder" && !system.desktop) return json(res, 404, { detail: "Bu işlem yalnızca masaüstü uygulamasında kullanılabilir." });
   if (!run.ready) return json(res, 409, { detail: "Bu şarkının notaları henüz çıkarılmadı." });
-  if (rest === "tab") return res.writeHead(200, { "content-type": "text/plain; charset=utf-8" }).end(notesTab(job.title));
+  if (rest === "tab") {
+    const part = new URL(req.url!, "http://mock").searchParams.get("part") as NotePart | null;
+    return res.writeHead(200, { "content-type": "text/plain; charset=utf-8" }).end(notesTab(job.title, part ?? "bas"));
+  }
   if (rest === "zip") return attachment(res, `${job.title} - notalar.zip`, "application/zip", EMPTY_ZIP);
-  const names = notesFiles(job.title).map((f) => f.name);
+  const names = notesFiles(job.title, run.made).map((f) => f.name);
   if (rest === "to-folder") {
     const body = JSON.parse((await readBody(req)).toString()) as { folder: string; files: string[] | null };
     if (!folders.has(body.folder)) return json(res, 403, { detail: "Bu klasör bu oturumda seçilmedi. Önce klasörü seçin." });
     return json(res, 200, { folder: body.folder, files: body.files ?? names, warnings: [] });
   }
-  const file = notesFiles(job.title).find((f) => f.name === decodeURIComponent(rest.replace(/^files\//, "")));
+  const file = notesFiles(job.title, run.made).find((f) => f.name === decodeURIComponent(rest.replace(/^files\//, "")));
   if (!file) return json(res, 404, { detail: "Böyle bir nota dosyası yok." });
-  const text = file.kind === "tab" ? notesTab(job.title) : file.kind === "musicxml" ? notesXml(job.title, file.part!) : file.name;
+  const text = file.kind === "tab" ? notesTab(job.title, file.part!) : file.kind === "musicxml" ? notesXml(job.title, file.part!) : file.name;
   return attachment(res, file.name, "application/octet-stream", Buffer.from(text));
 }
 

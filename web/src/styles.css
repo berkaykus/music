@@ -204,6 +204,10 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--ink); width: 1
 .notes-line { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 22px; }
 .notes-line > p { flex: 1 1 340px; }
 .notes-line .pitch-progress { flex: 1 1 260px; max-width: 460px; }
+.notes-include { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 22px; }
+.notes-include .check { align-items: center; }
+.notes-include .check input { margin: 0; }
+.notes-include p { flex: 1 1 340px; }
 .notes-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 14px 28px; margin: 0; }
 .notes-facts dt { color: var(--dim); }
 .notes-facts dd { margin: 0; font-size: 1.33rem; font-weight: 600; line-height: 1.25; }

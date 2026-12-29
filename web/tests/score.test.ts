@@ -51,9 +51,10 @@ describe("parts", () => {
     const summary = notesSummary("şarkı");
     expect(sheetParts(summary).map(({ part, file }) => [part, file.name])).toEqual([
       ["bas", "şarkı - bas.musicxml"], ["vokal", "şarkı - vokal.musicxml"], ["davul", "şarkı - davul.musicxml"],
+      ["gitar", "şarkı - gitar.musicxml"], ["piyano", "şarkı - piyano.musicxml"],
     ]);
     summary.parts[1]!.count = 0;
-    expect(sheetParts(summary).map(({ part }) => part)).toEqual(["bas", "davul"]);
+    expect(sheetParts(summary).map(({ part }) => part)).toEqual(["bas", "davul", "gitar", "piyano"]);
   });
 
   it("the mock writes full measures, one per start time", () => {
@@ -62,7 +63,9 @@ describe("parts", () => {
       expect(measures).toHaveLength(notesSummary("").measure_starts.length);
       for (const measure of measures) {
         const notes = measure.match(/<note>.*?<\/note>/gs)!.filter((n) => !n.includes("<chord/>"));
-        expect(notes.reduce((sum, n) => sum + Number(/<duration>(\d+)/.exec(n)![1]), 0)).toBe(16);
+        const staves = part === "piyano" ? 2 : 1;
+        expect(measure.split("<backup>")).toHaveLength(staves);
+        expect(notes.reduce((sum, n) => sum + Number(/<duration>(\d+)/.exec(n)![1]), 0)).toBe(16 * staves);
       }
     }
   });

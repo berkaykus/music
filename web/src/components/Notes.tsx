@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
-import type { Job, NotesState, NotesSummary } from "../api/types";
+import type { Job, NotePart, NotesOptions, NotesState, NotesSummary } from "../api/types";
 import { loadChordView, saveChordView, type ChordView } from "../lib/chords";
 import { errorText, percent } from "../lib/format";
-import { fileRows, noteFacts } from "../lib/notes";
+import { extraTime, fileRows, noteFacts, slowParts } from "../lib/notes";
 import { sheetParts, zoomStep } from "../lib/score";
 import { t } from "../strings";
 import { Chords } from "./Chords";
@@ -18,6 +18,8 @@ export interface NotesControl {
   running: boolean;
   sending: boolean;
   error: string | null;
+  options: NotesOptions;
+  setOptions: (options: NotesOptions) => void;
   start: () => void;
   cancel: () => void;
 }
@@ -27,6 +29,7 @@ export function useNotes(job: Job): NotesControl {
   const [state, setState] = useState<NotesState | null>(null);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [options, setOptions] = useState<NotesOptions>({ guitar: true, piano: true });
   const latest = useRef(0); // answers to older requests are ignored
 
   const running = state?.state === "running";
@@ -62,7 +65,9 @@ export function useNotes(job: Job): NotesControl {
     running,
     sending,
     error: error ?? (state?.state === "error" ? state.message : null),
-    start: () => void send(api.startNotes(job.id)),
+    options,
+    setOptions,
+    start: () => void send(api.startNotes(job.id, options)),
     cancel: () => void send(api.cancelNotes(job.id)),
   };
 }
@@ -104,10 +109,29 @@ export function NotesPanel(props: {
           </>
         )}
       </div>
+      {!running && <Include job={job} notes={notes} />}
       {notes.error && <p className="error-box" role="alert">{notes.error}</p>}
       {props.shifted && <p className="muted">{t.notes.shifted}</p>}
       {summary && !running && <Result job={job} summary={summary} saving={saving} playhead={props.playhead} onSave={onSave} />}
     </section>
+  );
+}
+
+/** Guitar and piano can be left out: they take several times as long as the rest. */
+function Include({ job, notes: { options, setOptions } }: { job: Job; notes: NotesControl }) {
+  const parts = slowParts(job.stems);
+  if (!parts.length) return null;
+  const extra = extraTime(job.source?.duration ?? 0, parts, options);
+  return (
+    <div className="notes-include" role="group" aria-label={t.notes.include}>
+      {parts.map((name) => (
+        <label key={name} className="check">
+          <input type="checkbox" checked={options[name]} onChange={(e) => setOptions({ ...options, [name]: e.target.checked })} />
+          <span>{t.notes.includes[name]}</span>
+        </label>
+      ))}
+      {extra && <p className="muted">{t.notes.extra(extra)} {t.notes.models}</p>}
+    </div>
   );
 }
 
@@ -177,7 +201,7 @@ function Result(props: { job: Job; summary: NotesSummary; saving: boolean; playh
   );
 }
 
-/** The score of one part with its controls; for the bass also the tab as text. */
+/** The score of one part with its controls; for bass and guitar also the tab as text. */
 function SheetView({ job, summary, naming, playhead }: { job: Job; summary: NotesSummary; naming: "tr" | "en"; playhead: Playhead }) {
   const parts = sheetParts(summary);
   const [chosen, setChosen] = useState(parts[0]?.part);
@@ -190,7 +214,7 @@ function SheetView({ job, summary, naming, playhead }: { job: Job; summary: Note
   const shown = parts.find((p) => p.part === chosen);
   if (!shown) return null;
   const synced = summary.measure_starts.length > 0;
-  const hasText = shown.part === "bas" && summary.files.some((f) => f.kind === "tab");
+  const hasText = summary.files.some((f) => f.kind === "tab" && f.part === shown.part);
   const text = hasText && asText;
   return (
     <section className="sheet">
@@ -224,7 +248,7 @@ function SheetView({ job, summary, naming, playhead }: { job: Job; summary: Note
         )}
       </div>
       {text ? (
-        <BassTab job={job} />
+        <TabText key={shown.part} job={job} part={shown.part} />
       ) : (
         <>
           <Score
@@ -248,19 +272,19 @@ function SheetView({ job, summary, naming, playhead }: { job: Job; summary: Note
   );
 }
 
-function BassTab({ job }: { job: Job }) {
+function TabText({ job, part }: { job: Job; part: NotePart }) {
   const [text, setText] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState<boolean | null>(null);
 
   useEffect(() => {
     let closed = false;
-    api.notesTab(job.id).then(
+    api.notesTab(job.id, part).then(
       (found) => closed || setText(found),
       (e: unknown) => closed || setError(errorText(e)),
     );
     return () => void (closed = true);
-  }, [job.id]);
+  }, [job.id, part]);
 
   async function copy() {
     try {
@@ -275,14 +299,14 @@ function BassTab({ job }: { job: Job }) {
   return (
     <section className="notes-tab">
       <div className="notes-tab-head">
-        <h2>{t.notes.tab}</h2>
+        <h2>{t.notes.tab[part]}</h2>
         <button type="button" className="button small" disabled={text === null} onClick={() => void copy()}>{t.notes.copy}</button>
         <span className="muted" role="status">{copied === null ? "" : copied ? t.notes.copied : t.notes.copyFailed}</span>
       </div>
       {error ? (
         <p className="error-text" role="alert">{error}</p>
       ) : (
-        <pre className="tab-text" tabIndex={0} role="region" aria-label={t.notes.tab}>{text ?? t.notes.tabLoading}</pre>
+        <pre className="tab-text" tabIndex={0} role="region" aria-label={t.notes.tab[part]}>{text ?? t.notes.tabLoading}</pre>
       )}
     </section>
   );

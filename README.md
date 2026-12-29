@@ -10,8 +10,8 @@ MP3, M4A ya da OGG olarak dışarı verir.
   bulunmayan enstrümanın kanalı üretilmez
 - **Ton değiştirme:** süreyi değiştirmeden −12…+12 yarım ton; şarkının tümü için (davullar
   varsayılan olarak hariç) ya da kanal başına. Dinlenen ve dışa aktarılan ses aynıdır
-- **Nota ve akor çıkarma:** bas, ana vokal ve davulun notaları, şarkının tonu, temposu ve
-  ölçüsü; MIDI, MusicXML, bas tabı. Akorlar ölçü ölçü, ayrıntılı (Lasus4, Sol7, Rem/Fa) ya da
+- **Nota ve akor çıkarma:** bas, ana vokal, davul, gitar ve piyanonun notaları, şarkının
+  tonu, temposu ve ölçüsü; MIDI, MusicXML, bas ve gitar tabı. Akorlar ölçü ölçü, ayrıntılı (Lasus4, Sol7, Rem/Fa) ya da
   sade (majör, minör, 5'li) adlarıyla gösterilir ve oynatmayla birlikte izlenir
 - **Dışa aktarma:** ayrı dosyalar (ZIP), tek çok kanallı dosya ya da mikserdeki
   düzeylerle tek miks; 16 / 24 bit ya da 32 bit kayan nokta
@@ -112,6 +112,11 @@ için güvence değildir. Stüdyo ile Dengeli arasındaki fark küçüktür (0,1
   sürenin %69'unda doğru çıktı. Ayrıntılı ad (7'li, sus, 9'lu…) daha az güvenilirdir: program emin
   olduğunda bile icra edilen akorla birebir tutması %40 dolayındaydı; emin olmadığını "?" ile
   gösterir. Bozulmuş gitarda, riflerde ve makam müziğinde akorlar yanıltıcı olabilir.
+- **Gitar ve piyano notası** da taslaktır. Doğru notaların yaklaşık onda biri kaçar, yazılanların
+  temiz gitarda yaklaşık onda biri, amfiden geçmiş gitarda altıda biri fazladandır (ölçüldü); yoğun,
+  bozulmuş ya da çok kısık kanallarda sonuç daha kötüdür. Gitar tabı çalınabilir bir öneridir:
+  denemede notaların %61'i kayıttaki gitaristin kullandığı telle aynı çıktı. İki kanal, 4 çekirdekli
+  işlemcide dört buçuk dakikalık şarkıya yaklaşık 2,5 dakika ekler; ekrandan kapatılabilir.
 - Şarkıda olmayan bir enstrümanın kanalı "boş" olarak işaretlenir.
 - Kanallar kaynakla aynı örnek hızında ve uzunluktadır; birlikte bir DAW'a
   atıldığında hizalıdır.
@@ -125,6 +130,7 @@ için güvence değildir. Stüdyo ile Dengeli arasındaki fark küçüktür (0,1
 stemlab separate sarki.mp3 -o cikti --preset balanced --split-drums --format wav --bit-depth 24
 stemlab separate sarki.mp3 -o cikti --auto            # bulunan enstrümanları alt kanallara da böl
 stemlab separate sarki.mp3 -o cikti --pitch -2        # 2 yarım ton pes; davullar değişmez
+stemlab transcribe cikti -o notalar                   # ayrılmış kanallardan nota ve akor
 stemlab serve            # web arayüzü: http://127.0.0.1:8000
 stemlab presets
 ```
@@ -167,6 +173,10 @@ MVSep Mega 53 çıkış katmanları, vokal, davul ve karaoke modelleri) lisans k
 kaynağı bu projede doğrulanmadı; topluluk kaynakları BS-Roformer-SW ağırlıklarının ticari
 bir üründen çıkarıldığını öne sürüyor. Ticari kullanım ya da programın dağıtımı öncesinde
 her modelin lisansı denetlenmelidir.
+
+Gitar ve piyano notası için iki model daha iner (99 ve 49 MB). Model sayfalarında MIT lisansı yazar;
+ancak piyano modelinin eğitildiği MAESTRO kayıtları ticari olmayan kullanım içindir. Bu yüzden
+burada da kişisel kullanım varsayılır.
 
 Ton değiştirme için kullanılan `pedalboard` (içindeki Rubber Band ile) GPLv3 lisanslıdır;
 program dağıtılacaksa ya tümü GPL ile uyumlu olmalı ya da bu bileşen değiştirilmelidir.

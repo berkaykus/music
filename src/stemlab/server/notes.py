@@ -18,6 +18,7 @@ import time
 import uuid
 import zipfile
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -25,6 +26,8 @@ from fastapi import HTTPException
 from starlette.responses import FileResponse
 
 from stemlab.transcribe import Chord, SongInfo, Transcription, transcribe_stems
+from stemlab.transcribe.folder import POLYPHONIC
+from stemlab.transcribe.polyphonic import default_threads
 from stemlab.types import MAIN_STEMS, SUBSTEM_PARENTS, JobCancelled
 
 from . import fsutil
@@ -36,6 +39,7 @@ from .schemas import (
     NoteFileOut,
     NotePartOut,
     NotesOut,
+    NotesRequest,
     NotesSummary,
     finite,
 )
@@ -47,17 +51,21 @@ INTERRUPTED = "Program kapandığı için nota çıkarma yarıda kaldı. Yeniden
 NO_LIBRARY = (
     "Nota çıkarma için gereken 'librosa' kitaplığı bu kurulumda yok. stemlab'i yeniden kurun."
 )
+# Bas, vokal ve davul her sonuçta sayısıyla yer alır; gitar ve piyano yalnız yazıldıysa.
 PARTS = ("bas", "vokal", "davul")
 _KNOWN = (*MAIN_STEMS, *SUBSTEM_PARENTS)
-# Motorun aşama iletisinin ilk sözcüğü → gösterilen metin ve toplam sürenin neresinde başladığı
-# (4 dakikalık şarkıda ölçüldü).
+# Motorun aşama iletisinin ilk sözcüğü → gösterilen metin ve süre payı (4 dakikalık şarkıda
+# ölçüldü). İlk beş aşamanın toplamı 1'dir; gitar ve piyano ağları çok daha uzun sürer.
 _STAGES = {
-    "ton": ("Ton, tempo ve ölçü bulunuyor", 0.0),
-    "bas": ("Bas notaları yazılıyor", 0.55),
-    "akorlar": ("Akorlar bulunuyor", 0.67),
-    "vokal": ("Vokal notaları yazılıyor", 0.72),
-    "davul": ("Davul notaları yazılıyor", 0.82),
+    "ton": ("Ton, tempo ve ölçü bulunuyor", 0.55),
+    "bas": ("Bas notaları yazılıyor", 0.12),
+    "akorlar": ("Akorlar bulunuyor", 0.05),
+    "vokal": ("Vokal notaları yazılıyor", 0.10),
+    "davul": ("Davul notaları yazılıyor", 0.18),
+    "gitar": ("Gitar notaları yazılıyor", 4.5),
+    "piyano": ("Piyano notaları yazılıyor", 4.5),
 }
+_DOWNLOADING = "model indiriliyor"
 # Motor komut satırı seçeneğini söyler; pencerede karşılığı olan ayar yazılır.
 _CLI_HINT = "ayırmayı --split-drums ile yapın"
 _UI_HINT = "şarkıyı davulu parçalarına bölerek yeniden ayırın"
@@ -71,10 +79,23 @@ _MEDIA_TYPES = {
 @dataclass(eq=False)
 class _Run:
     job: Job
+    options: NotesRequest
     cancel: threading.Event = field(default_factory=threading.Event)
     started: float | None = None  # None: sırada
     stage: str = "ton"
     stage_started: float = 0.0
+    fraction: float | None = None  # aşamanın biten bölümü; motor bildirmiyorsa süreden tahmin
+    download: str = ""  # model iniyorsa iletisi
+    quick_seconds: float | None = None  # gitar ve piyanodan önceki aşamaların süresi
+
+    @property
+    def stages(self) -> list[str]:
+        present = {s.name for s in self.job.stems if not s.silent}
+        wanted = {"guitar": self.options.guitar, "piano": self.options.piano}
+        return [
+            name for name in _STAGES
+            if (stem := POLYPHONIC.get(name)) is None or stem in present and wanted[stem]
+        ]  # fmt: skip
 
 
 @dataclass(eq=False)
@@ -89,10 +110,12 @@ class _State:
 
 class NotesManager:
     """Aynı anda tek şarkı işlenir: motor yaklaşık bir çekirdek kullanır, böylece süren
-    ayırmaya ve oynatmaya yer kalır."""
+    ayırmaya ve oynatmaya yer kalır. Gitar ve piyano ağları en çok dört çekirdek kullanır;
+    ``separating`` doğruyken çekirdeklerin dörtte birine iner."""
 
-    def __init__(self, storage: Storage) -> None:
+    def __init__(self, storage: Storage, separating: Callable[[], bool] = lambda: False) -> None:
         self._storage = storage
+        self._separating = separating
         self._lock = threading.RLock()
         self._states: dict[str, _State] = {}
         self._deleted: set[str] = set()
@@ -100,7 +123,8 @@ class NotesManager:
         self._active: _Run | None = None
         self._idle = threading.Condition(self._lock)
         self._stopping = False
-        self._pace = 0.07  # bir saniyelik sesin işlenme süresi; her üretimde güncellenir
+        # Bir saniyelik sesin ilk beş aşamadaki işlenme süresi; her üretimde güncellenir
+        self._pace = 0.07
 
     # -- yaşam döngüsü ----------------------------------------------------------
     def stop(self, timeout: float = 5.0) -> None:
@@ -131,7 +155,7 @@ class NotesManager:
         with self._lock:
             return self._describe(self._state(job))
 
-    def start(self, job: Job) -> NotesOut:
+    def start(self, job: Job, options: NotesRequest | None = None) -> NotesOut:
         """Üretimi sıraya koyar; zaten sürüyorsa bir şey yapmaz."""
         with self._lock:
             state = self._state(job)
@@ -139,7 +163,7 @@ class NotesManager:
                 if importlib.util.find_spec("librosa") is None:
                     raise HTTPException(503, NO_LIBRARY)
                 self._save(job.id, state, running=True)
-                state.run, state.error = _Run(job), None
+                state.run, state.error = _Run(job, options or NotesRequest()), None
                 self._queue.append(state.run)
                 self._pump()
             return self._describe(state)
@@ -155,11 +179,11 @@ class NotesManager:
             return self._describe(state)
 
     # -- dosyalar ---------------------------------------------------------------
-    def tab(self, job: Job) -> str:
+    def tab(self, job: Job, part: str = "bas") -> str:
         folder, files = self._ready(job)
-        name = next((f.name for f in files if f.kind == "tab"), None)
+        name = next((f.name for f in files if f.kind == "tab" and f.part == part), None)
         if name is None:
-            raise HTTPException(404, "Bu şarkı için bas tabı yazılmadı.")
+            raise HTTPException(404, f"Bu şarkı için {part} tabı yazılmadı.")
         return self._existing(folder / name).read_text("utf-8")
 
     def download(self, job: Job, name: str) -> FileResponse:
@@ -242,12 +266,7 @@ class NotesManager:
         if run is not None:
             message, progress = "Sırada bekliyor", 0.0
             if run.started is not None:
-                message, progress = _STAGES[run.stage]
-                following = [at for _, at in _STAGES.values() if at > progress]
-                end = min(following, default=1.0)
-                expected = max(0.1, run.job.source.duration * self._pace)
-                passed = (time.monotonic() - run.stage_started) / expected
-                progress = min(progress + passed, end - 0.01)
+                message, progress = run.download or _STAGES[run.stage][0], self._progress(run)
             return NotesOut(
                 state="running", progress=progress, message=message, summary=state.summary
             )
@@ -257,6 +276,20 @@ class NotesManager:
             message=state.error or "",
             summary=state.summary,
         )
+
+    def _progress(self, run: _Run) -> float:
+        stages = run.stages
+        share = _STAGES[run.stage][1]
+        inner = run.fraction
+        if inner is None:
+            expected = max(0.1, run.job.source.duration * self._pace * share)
+            inner = (time.monotonic() - run.stage_started) / expected
+        names = list(_STAGES)
+        before = sum(
+            _STAGES[name][1] for name in stages if names.index(name) < names.index(run.stage)
+        )
+        total = sum(_STAGES[name][1] for name in stages)
+        return min((before + share * min(inner, 0.98)) / total, 0.99)
 
     def _drop(self, state: _State) -> None:
         if state.run is not None:
@@ -306,13 +339,20 @@ class NotesManager:
     def _transcribe(self, run: _Run, out_dir: Path) -> Transcription:
         song = safe_base_name(run.job.filename)
 
-        def report(message: str) -> None:
+        def report(message: str, fraction: float | None = None) -> None:
             if run.cancel.is_set():
                 raise JobCancelled
-            words = message.removeprefix(f"{song}: ").replace(",", " ").split()
+            text = message.removeprefix(f"{song}: ")
+            words, now = text.replace(",", " ").split(), time.monotonic()
             with self._lock:
-                if words and words[0] in _STAGES:
-                    run.stage, run.stage_started = words[0], time.monotonic()
+                run.download = f"M{text[1:]}" if text.startswith(_DOWNLOADING) else ""
+                if run.download:
+                    return
+                if words and words[0] in _STAGES and words[0] != run.stage:
+                    run.stage, run.stage_started = words[0], now
+                    if run.stage in POLYPHONIC and run.quick_seconds is None:
+                        run.quick_seconds = now - run.started
+                run.fraction = (fraction or 0.0) if run.stage in POLYPHONIC else fraction
 
         stems = {
             s.name: self._storage.stem_path(run.job.id, s.name)
@@ -320,7 +360,13 @@ class NotesManager:
             if s.name in _KNOWN
         }
         report("")
-        return transcribe_stems(song, stems, out_dir, progress=report)
+        return transcribe_stems(
+            song, stems, out_dir, progress=report, guitar=run.options.guitar,
+            piano=run.options.piano, threads=self._threads, cancel=run.cancel,
+        )  # fmt: skip
+
+    def _threads(self) -> int:
+        return max(1, (os.cpu_count() or 1) // 4) if self._separating() else default_threads()
 
     def _publish(self, run: _Run, out_dir: Path, result: Transcription) -> None:
         for path in result.files:
@@ -341,7 +387,8 @@ class NotesManager:
             state.run = None
             self._clean(run.job.id, ready)
             if run.started is not None and run.job.source.duration > 20:
-                pace = (time.monotonic() - run.started) / run.job.source.duration
+                spent = run.quick_seconds or time.monotonic() - run.started
+                pace = spent / run.job.source.duration
                 self._pace += 0.5 * (pace - self._pace)
 
     def _explain(self, error: BaseException) -> str:
@@ -378,8 +425,13 @@ class NotesManager:
                     self._storage.janitor.discard(path)
 
 
+def _text_kind(label: str) -> str:
+    return "tab" if label.endswith(" tab") else "chords" if label == "akorlar" else "info"
+
+
 def _summarize(result: Transcription) -> NotesSummary:
     info = result.info
+    parts = [*PARTS, *(p for p in POLYPHONIC if result.notes.get(p))]
     files = []
     for path in result.files:
         label = path.stem.rpartition(" - ")[2]
@@ -387,8 +439,8 @@ def _summarize(result: Transcription) -> NotesSummary:
         files.append(
             NoteFileOut(
                 name=path.name,
-                part=next((p for p in PARTS if label.split()[0] == p), None),
-                kind=kind or {"bas tab": "tab", "akorlar": "chords"}.get(label, "info"),
+                part=next((p for p in parts if label.split()[0] == p), None),
+                kind=kind or _text_kind(label),
                 bytes=path.stat().st_size,
             )
         )
@@ -407,7 +459,7 @@ def _summarize(result: Transcription) -> NotesSummary:
         chords=[_chord(chord, info) for chord in result.chords],
         tuning_hz=finite(info.reference_hz, 1000),
         tuning_cents=finite(info.tuning_cents),
-        parts=[NotePartOut(name=p, count=len(result.notes.get(p, ()))) for p in PARTS],
+        parts=[NotePartOut(name=p, count=len(result.notes.get(p, ()))) for p in parts],
         warnings=[w.replace(_CLI_HINT, _UI_HINT) for w in result.warnings],
         files=files,
     )

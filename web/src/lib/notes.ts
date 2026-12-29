@@ -1,8 +1,20 @@
-import type { NoteFile, NotePart, NotesSummary } from "../api/types";
+import type { NoteFile, NotePart, NotesOptions, NotesSummary, Stem } from "../api/types";
 import { t } from "../strings";
 import { decimal } from "./format";
 
 const OTHER_KEYS = 3;
+/** Measured on four processor cores: time taken, per second of song and part. */
+const SLOW_PACE = 0.3;
+
+/** The parts that take long and have something to transcribe. */
+export const slowParts = (stems: Pick<Stem, "name" | "silent">[]): (keyof NotesOptions)[] =>
+  (["guitar", "piano"] as const).filter((name) => stems.some((s) => s.name === name && !s.silent));
+
+/** Extra time in words, rounded up to half a minute; empty when none of them is wanted. */
+export function extraTime(seconds: number, parts: (keyof NotesOptions)[], options: NotesOptions): string {
+  const wanted = parts.filter((name) => options[name]).length;
+  return wanted ? t.notes.minutes(decimal(Math.ceil((wanted * seconds * SLOW_PACE) / 30) / 2)) : "";
+}
 
 export interface Fact {
   label: string;

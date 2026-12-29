@@ -1,4 +1,4 @@
-import type { ExportRequest, FolderExport, FolderName, Health, Job, JobOptions, NotesState, PitchSettings, PitchState, Preset, System } from "./types";
+import type { ExportRequest, FolderExport, FolderName, Health, Job, JobOptions, NotePart, NotesOptions, NotesState, PitchSettings, PitchState, Preset, System } from "./types";
 
 const BASE = "/api";
 
@@ -70,9 +70,9 @@ export const api = {
     (await putJson(`${jobPath(id)}/pitch`, settings)).json() as Promise<PitchState>,
   cancelPitch: async (id: string) => (await post(`${jobPath(id)}/pitch/cancel`)).json() as Promise<PitchState>,
   notes: (id: string) => get<NotesState>(notesPath(id)),
-  startNotes: async (id: string) => (await post(notesPath(id))).json() as Promise<NotesState>,
+  startNotes: async (id: string, options: NotesOptions) => (await post(notesPath(id), options)).json() as Promise<NotesState>,
   cancelNotes: async (id: string) => (await post(`${notesPath(id)}/cancel`)).json() as Promise<NotesState>,
-  notesTab: async (id: string) => (await request(`${notesPath(id)}/tab`)).text(),
+  notesTab: async (id: string, part: NotePart) => (await request(`${notesPath(id)}/tab?part=${part}`)).text(),
   /** The text of a MusicXML file. */
   notesFile: async (id: string, file: string) => (await request(`${notesPath(id)}/files/${encodeURIComponent(file)}`)).text(),
   /** One file, or all of them as a ZIP. */

@@ -398,12 +398,13 @@ def test_folder(stems, tmp_path):
     names = {p.name.removeprefix("Şarkı - 1 - ") for p in out.iterdir()}
     assert names == {
         "bas.mid", "bas.musicxml", "bas tab.txt", "vokal.mid", "vokal.musicxml", "davul.mid",
-        "davul.musicxml", "notalar.mid", "akorlar.txt", "bilgi.txt",
+        "davul.musicxml", "gitar.mid", "gitar.musicxml", "gitar tab.txt", "notalar.mid",
+        "akorlar.txt", "bilgi.txt",
     }  # fmt: skip
     assert result.info.key == "Mi minör"
     assert result.info.tempo == pytest.approx(100, rel=0.002)
-    assert len(read_midi(out / "Şarkı - 1 - notalar.mid")[0]) == 5
-    for part in ("bas", "vokal", "davul"):
+    assert len(read_midi(out / "Şarkı - 1 - notalar.mid")[0]) == 6
+    for part in ("bas", "vokal", "davul", "gitar"):
         assert read_musicxml(out / f"Şarkı - 1 - {part}.musicxml", result.info)[0]
     text = (out / "Şarkı - 1 - bilgi.txt").read_text(encoding="utf-8")
     assert "Mi minör" in text and "100.0 vuruş/dk" in text and "\nAkorlar  " in text

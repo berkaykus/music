@@ -9,10 +9,19 @@ from pathlib import Path
 from statistics import median
 
 from .chords import QUALITIES, Chord
-from .grid import BassTab
+from .grid import Tab
+from .piano import LEFT, RIGHT
 from .types import QuantizedNote, SongInfo, parse_pitch, spell
 
-_CLEFS = {"treble": ("G", "2"), "bass": ("F", "4"), "percussion": ("percussion", None)}
+_CLEFS = {
+    "treble": ("G", "2"),
+    "bass": ("F", "4"),
+    "percussion": ("percussion", None),
+    "guitar": ("G", "2"),
+    "piano": ("G", "2"),  # üst porte; alttaki Fa anahtarıdır
+}
+_WRITTEN_UP = ("bass", "guitar")  # duyulandan bir oktav yukarı yazılan çalgılar
+_PROGRAMS = {"bass": "34", "guitar": "28", "piano": "1"}  # GM, 1'den sayılır
 _MIDDLE_C = 60
 # Uzunluk (otuz ikilik sayısı): (ad, nokta)
 _TYPES = {
@@ -41,13 +50,15 @@ def write_musicxml(
     notes: Sequence[QuantizedNote],
     info: SongInfo,
     clef: str = "treble",
-    tab: BassTab | None = None,
+    tab: Tab | None = None,
     title: str = "",
     chords: Sequence[Chord] = (),
+    hands: Sequence[int] = (),
 ) -> None:
     """Notaları ölçülere bölüp yazar; ölçü çizgisini aşan nota bağla sürer.
 
-    ``bass`` anahtarında bas gitar geleneğiyle, duyulandan bir oktav yukarı yazılır.
+    ``bass`` ve ``guitar`` çalgının geleneğiyle, duyulandan bir oktav yukarı yazılır.
+    ``piano`` iki portelidir; ``hands`` her notanın portesini verir (``piano.split_hands``).
     ``treble`` anahtarı pes seste (erkek vokali) sekizlidir: notalar ek çizgilere yığılmaz.
     ``tab`` verilirse (``notes`` ile aynı sırada) akort, tel ve perde numaraları eklenir.
     ``chords`` portenin üstüne akor simgesi olarak yazılır.
@@ -56,6 +67,8 @@ def write_musicxml(
         raise ValueError(f"Bilinmeyen anahtar: {clef}")
     if tab is not None and len(tab.positions) != len(notes):
         raise ValueError("Tab ile notaların sayısı farklı.")
+    if (clef == "piano") != bool(hands) and notes or hands and len(hands) != len(notes):
+        raise ValueError("Piyano notalarının ve yalnız onların eli belirtilir.")
     grid = notes[0].grid if notes else 16
     per_beat = grid // 4
     bar = info.beats_per_bar * per_beat
@@ -79,10 +92,14 @@ def write_musicxml(
         instrument = ET.SubElement(entry, "score-instrument", id="P1-I1")
         ET.SubElement(instrument, "instrument-name").text = part_name
         midi = ET.SubElement(entry, "midi-instrument", id="P1-I1")
-        ET.SubElement(midi, "midi-program").text = "34" if clef == "bass" else "54"
+        ET.SubElement(midi, "midi-program").text = _PROGRAMS.get(clef, "54")
     part = ET.SubElement(root, "part", id="P1")
 
-    pieces = _pieces(notes, pickup, bar, per_beat)
+    # Porte başına (numarası, notaların sıraları); tek portede numara yazılmaz
+    staves: list[tuple[int, list[int]]] = [(0, list(range(len(notes))))]
+    if clef == "piano":
+        staves = [(hand, [k for k, h in enumerate(hands) if h == hand]) for hand in (RIGHT, LEFT)]
+    layers = [(staff, _pieces(notes, chosen, pickup, bar, per_beat)) for staff, chosen in staves]
     symbols = {c.beat * per_beat: c for c in _changes(chords)}
     end = max((n.step + n.steps for n in notes), default=0)
     bars = max(1, -(-max(0, end - pickup) // bar))
@@ -96,24 +113,30 @@ def write_musicxml(
         if index == 0:
             low = clef == "treble" and notes and median(n.pitch for n in notes) < _MIDDLE_C
             _attributes(measure, info, per_beat, clef, tab.tuning if tab else (), low)
-        for at, size, group, tied_from, tied_to in pieces.get(start, [(start, length, [], 0, 0)]):
-            changes = [step for step in range(at, at + size) if step in symbols]
-            if group:
-                for step in changes:
-                    _harmony(measure, symbols[step], info, step - at)
-                for order, k in enumerate(group):
-                    position = tab.positions[k] if tab else None
-                    _note(
-                        measure, notes[k], size, per_beat, info, clef, order > 0, tied_from,
-                        tied_to, position,
-                    )  # fmt: skip
-            else:
-                # Sus, akor değişiminde bölünür: her simge bir işaretin başına gelsin.
-                for a, b in itertools.pairwise(sorted({at, *changes, at + size})):
-                    if a in symbols:
-                        _harmony(measure, symbols[a], info, 0)
-                    for piece in _split(a - start, b - a, length, per_beat):
-                        _rest(measure, piece, per_beat, piece == length)
+        for staff, pieces in layers:
+            if staff == LEFT:
+                ET.SubElement(ET.SubElement(measure, "backup"), "duration").text = str(length)
+            above = {} if staff == LEFT else symbols
+            for at, size, group, tied_from, tied_to in pieces.get(
+                start, [(start, length, [], 0, 0)]
+            ):
+                changes = [step for step in range(at, at + size) if step in above]
+                if group:
+                    for step in changes:
+                        _harmony(measure, above[step], info, step - at)
+                    for order, k in enumerate(group):
+                        position = tab.positions[k] if tab else None
+                        _note(
+                            measure, notes[k], size, per_beat, info, clef, order > 0, tied_from,
+                            tied_to, position, staff,
+                        )  # fmt: skip
+                else:
+                    # Sus, akor değişiminde bölünür: her simge bir işaretin başına gelsin.
+                    for a, b in itertools.pairwise(sorted({at, *changes, at + size})):
+                        if a in above:
+                            _harmony(measure, above[a], info, 0)
+                        for piece in _split(a - start, b - a, length, per_beat):
+                            _rest(measure, piece, per_beat, piece == length, staff)
     ET.indent(root)
     text = ET.tostring(root, encoding="unicode")
     Path(path).write_text(
@@ -170,14 +193,16 @@ def _drum(pitch: int) -> tuple[str, int, str | None, str]:
     return _DRUMS.get(pitch, ("C", 5, None, f"Vurmalı {pitch}"))
 
 
-def _pieces(notes, pickup: int, bar: int, per_beat: int) -> dict[int, list]:
-    """Ölçü başına ``(yer, uzunluk, nota sıraları, öncekine bağlı, sonrakine bağlı)``.
+def _pieces(notes, chosen: Sequence[int], pickup: int, bar: int, per_beat: int) -> dict[int, list]:
+    """Bir portenin (``chosen``) ölçü başına parçaları.
+
+    Parça: ``(yer, uzunluk, nota sıraları, öncekine bağlı, sonrakine bağlı)``.
 
     Aynı adımda başlayan notalar akor olur; nota bir sonraki başlangıçta kesilir. Boş liste sustur.
     """
     groups: dict[int, list[int]] = {}
-    for k, note in enumerate(notes):
-        groups.setdefault(note.step, []).append(k)
+    for k in chosen:
+        groups.setdefault(notes[k].step, []).append(k)
     starts = sorted(groups)
     out: dict[int, list] = {}
     now = 0
@@ -245,6 +270,8 @@ def _attributes(
     time = ET.SubElement(attributes, "time")
     ET.SubElement(time, "beats").text = str(info.beats_per_bar)
     ET.SubElement(time, "beat-type").text = "4"
+    if clef == "piano":
+        ET.SubElement(attributes, "staves").text = "2"
     sign, line = _CLEFS[clef]
     element = ET.SubElement(attributes, "clef")
     ET.SubElement(element, "sign").text = sign
@@ -252,6 +279,10 @@ def _attributes(
         ET.SubElement(element, "line").text = line
     if octave_down:
         ET.SubElement(element, "clef-octave-change").text = "-1"
+    if clef == "piano":
+        element.set("number", str(RIGHT))
+        lower = ET.SubElement(attributes, "clef", number=str(LEFT))
+        ET.SubElement(lower, "sign").text, ET.SubElement(lower, "line").text = _CLEFS["bass"]
     if tuning:  # tel numaraları ancak akort bilinince tab olarak çizilebilir
         details = ET.SubElement(attributes, "staff-details")
         for line, name in enumerate(tuning, start=1):  # 1: en pes tel
@@ -261,7 +292,7 @@ def _attributes(
             if alter:
                 ET.SubElement(string, "tuning-alter").text = str(alter)
             ET.SubElement(string, "tuning-octave").text = str(octave)
-    if clef == "bass":
+    if clef in _WRITTEN_UP:
         transpose = ET.SubElement(attributes, "transpose")
         ET.SubElement(transpose, "diatonic").text = "0"
         ET.SubElement(transpose, "chromatic").text = "0"
@@ -280,20 +311,31 @@ def _length(element, size: int, per_beat: int) -> None:
         ET.SubElement(element, "dot")
 
 
-def _rest(measure, size: int, per_beat: int, whole: bool) -> None:
+def _voice(element, staff: int) -> None:
+    ET.SubElement(element, "voice").text = str(max(1, staff))
+
+
+def _staff(element, staff: int) -> None:
+    if staff:
+        ET.SubElement(element, "staff").text = str(staff)
+
+
+def _rest(measure, size: int, per_beat: int, whole: bool, staff: int = 0) -> None:
     element = ET.SubElement(measure, "note")
     rest = ET.SubElement(element, "rest")
     ET.SubElement(element, "duration").text = str(size)
-    ET.SubElement(element, "voice").text = "1"
+    _voice(element, staff)
     if whole:
         rest.set("measure", "yes")
     else:
         _length(element, size, per_beat)
+    _staff(element, staff)
 
 
 def _note(
-    measure, note: QuantizedNote, size, per_beat, info, clef, chord, tied_from, tied_to, position
-) -> None:
+    measure, note: QuantizedNote, size, per_beat, info, clef, chord, tied_from, tied_to, position,
+    staff,
+) -> None:  # fmt: skip
     element = ET.SubElement(measure, "note")
     if chord:
         ET.SubElement(element, "chord")
@@ -304,7 +346,7 @@ def _note(
         ET.SubElement(place, "display-step").text = letter
         ET.SubElement(place, "display-octave").text = str(octave)
     else:
-        letter, alter, octave = spell(note.pitch + (12 if clef == "bass" else 0), info.fifths)
+        letter, alter, octave = spell(note.pitch + (12 if clef in _WRITTEN_UP else 0), info.fifths)
         pitch = ET.SubElement(element, "pitch")
         ET.SubElement(pitch, "step").text = letter
         if alter:
@@ -316,10 +358,11 @@ def _note(
         ET.SubElement(element, "tie", type=kind)
     if clef == "percussion":
         ET.SubElement(element, "instrument", id=f"P1-I{note.pitch}")
-    ET.SubElement(element, "voice").text = "1"
+    _voice(element, staff)
     _length(element, size, per_beat)
     if head:
         ET.SubElement(element, "notehead").text = head
+    _staff(element, staff)
     if ties or position:
         notations = ET.SubElement(element, "notations")
         for kind in ties:

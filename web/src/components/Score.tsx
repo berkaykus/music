@@ -20,7 +20,7 @@ const PRINT_SCALE = 0.8;
 const NARROW = 560;
 const RESIZE_MS = 150;
 
-const STEM: Record<NotePart, string[]> = { bas: ["bass"], vokal: ["lead_vocals", "vocals"], davul: ["drums"] };
+const STEM: Record<NotePart, string[]> = { bas: ["bass"], vokal: ["lead_vocals", "vocals"], davul: ["drums"], gitar: ["guitar"], piyano: ["piano"] };
 
 /** The engraved score of one part, tied to playback. */
 export function Score(props: {

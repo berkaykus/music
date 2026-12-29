@@ -12,7 +12,8 @@ from .types import Note, QuantizedNote, SongInfo
 
 DIVISION = 480  # dörtlükteki tik
 DRUM_TRACKS = ("davul", "drums")
-_PROGRAMS = {"bas": 33, "bass": 33, "vokal": 53, "vocals": 53}  # parmak bas, insan sesi
+# Parmak bas, insan sesi, temiz elektro gitar, kuyruklu piyano
+_PROGRAMS = {"bas": 33, "bass": 33, "vokal": 53, "vocals": 53, "gitar": 27, "piyano": 0}
 
 
 def write_midi(

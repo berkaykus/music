@@ -1,7 +1,8 @@
-"""Notaları vuruş ızgarasına oturtma, ızgara uyumu ölçümü ve bas tabı."""
+"""Notaları vuruş ızgarasına oturtma, ızgara uyumu ölçümü, bas ve gitar tabının metni."""
 
 from __future__ import annotations
 
+import itertools
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -10,17 +11,21 @@ import numpy as np
 from .types import Note, QuantizedNote, SongInfo, parse_pitch, pitch_name
 
 GRIDS = (8, 16, 32)
+TOGETHER = 0.05  # bu süre içinde başlayan notalar tek akordur (saniye)
 STANDARD = ("E1", "A1", "D2", "G2")
 # Mi1'in altına inen parçada sırayla denenen akortlar
 _LOWER_TUNINGS = (("D1", "A1", "D2", "G2"), ("B0", "E1", "A1", "D2", "G2"))
 _FRETS = 20
 
 
-def quantize(notes: Sequence[Note], info: SongInfo, grid: int = 16) -> list[QuantizedNote]:
+def quantize(
+    notes: Sequence[Note], info: SongInfo, grid: int = 16, chords: bool = False
+) -> list[QuantizedNote]:
     """Notaları ızgaraya oturtur; özgün zamanlar ``note`` içinde kalır.
 
     Kanalın tümünün ızgaraya göre sabit gecikmesi (bas ve vokalde 10-20 ms olağandır) önce
-    çıkarılır. Aynı adıma düşen aynı perdeden biri (gürlük ve süreye göre) kalır.
+    çıkarılır. Aynı adıma düşen aynı perdeden biri (gürlük ve süreye göre) kalır. ``chords``:
+    neredeyse birlikte başlayan notalar (gitarda tel tel taranan akor) aynı adıma oturur.
     """
     if grid not in GRIDS:
         raise ValueError(f"Izgara 8, 16 ya da 32 olmalı: {grid}")
@@ -28,7 +33,10 @@ def quantize(notes: Sequence[Note], info: SongInfo, grid: int = 16) -> list[Quan
         return []
     per_beat = grid // 4
     late = _lateness(notes, info, per_beat)
-    start = np.round(info.position([n.start - late for n in notes]) * per_beat).astype(int)
+    begins = np.array([n.start for n in notes])
+    if chords:
+        begins = _chord_starts(begins, min(TOGETHER, 0.6 * 60 / info.tempo / per_beat))
+    start = np.round(info.position(begins - late) * per_beat).astype(int)
     end = np.round(info.position([n.end - late for n in notes]) * per_beat).astype(int)
     best: dict[tuple[int, int], QuantizedNote] = {}
     for note, a, b in zip(notes, np.maximum(start, 0), end, strict=True):
@@ -37,6 +45,18 @@ def quantize(notes: Sequence[Note], info: SongInfo, grid: int = 16) -> list[Quan
         if old is None or _weight(item) > _weight(old):
             best[item.step, item.pitch] = item
     return sorted(best.values(), key=lambda n: (n.step, n.pitch))
+
+
+def _chord_starts(starts: np.ndarray, window: float) -> np.ndarray:
+    """Her notanın başlangıcı yerine, akorunun ortanca başlangıcı."""
+    out = starts.copy()
+    order = np.argsort(starts, kind="stable")
+    first = 0
+    for k in range(1, len(order) + 1):
+        if k == len(order) or starts[order[k]] - starts[order[first]] > window:
+            out[order[first:k]] = np.median(starts[order[first:k]])
+            first = k
+    return out
 
 
 def _lateness(notes: Sequence[Note], info: SongInfo, per_beat: int) -> float:
@@ -65,6 +85,30 @@ def monophonic(notes: Sequence[QuantizedNote]) -> list[QuantizedNote]:
     return out
 
 
+def legible(notes: Sequence[QuantizedNote]) -> list[QuantizedNote]:
+    """Çok sesli bir portenin okunur süreleri: her adımdaki notalar tek akor olur.
+
+    Akor sonraki başlangıçta kesilir; ondan az önce biten akor ona kadar uzatılır ki porte
+    onaltılık suslarla dolmasın. Öbür bitişler sekizliğe yuvarlanır.
+    """
+    groups: dict[int, list[QuantizedNote]] = {}
+    for item in notes:
+        groups.setdefault(item.step, []).append(item)
+    steps = sorted(groups)
+    out = []
+    for step, following in itertools.zip_longest(steps, steps[1:]):
+        beat = groups[step][0].grid // 4
+        size = max(n.steps for n in groups[step])
+        half = max(1, beat // 2)
+        size = -(-(step + size) // half) * half - step
+        if following is not None:
+            gap = following - step
+            if size >= gap - half or gap <= beat and 2 * size >= gap:
+                size = gap
+        out += [QuantizedNote(n.step, size, n.grid, n.note) for n in groups[step]]
+    return out
+
+
 def _weight(item: QuantizedNote) -> float:
     return item.note.duration * item.note.confidence * item.note.velocity
 
@@ -88,18 +132,16 @@ def swings(notes: Sequence[Note], info: SongInfo) -> bool:
     return bool(triplet < 0.7 * straight)
 
 
-# -- bas tabı ----------------------------------------------------------------------------
+# -- tab ---------------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
-class BassTab:
+class Tab:
     tuning: tuple[str, ...]  # pesten tize
     positions: tuple[tuple[int, int], ...]  # nota başına (tel, perde); tel 1 en tiz teldir
 
 
-def bass_positions(
-    notes: Sequence[Note | QuantizedNote], tuning: Sequence[str] = STANDARD
-) -> BassTab:
+def bass_positions(notes: Sequence[Note | QuantizedNote], tuning: Sequence[str] = STANDARD) -> Tab:
     """Her notaya tel ve perde seçer; el hareketini en aza indiren dizi bulunur.
 
     Nota ``tuning``'in en pes telinden aşağıdaysa Re'ye indirilmiş ya da 5 telli akort kullanılır.
@@ -156,7 +198,7 @@ def bass_positions(
     for k in range(len(choices) - 1, -1, -1):
         path.append(choices[k][state][:2])
         state = int(links[k][state])
-    return BassTab(tuning, tuple(reversed(path)))
+    return Tab(tuning, tuple(reversed(path)))
 
 
 def bass_tab(
@@ -165,9 +207,22 @@ def bass_tab(
     tuning: Sequence[str] = STANDARD,
     bars_per_line: int = 2,
 ) -> str:
-    """Yazıyla bas tabı: ızgara adımı başına bir sütun, ölçüler ``|`` ile ayrılır."""
+    """Bas tabı metni; bkz. ``tab_text``."""
     line = monophonic(notes)
-    tab = bass_positions(line, tuning)
+    return tab_text(line, bass_positions(line, tuning), info, tuning, bars_per_line)
+
+
+def tab_text(
+    line: Sequence[QuantizedNote],
+    tab: Tab,
+    info: SongInfo,
+    tuning: Sequence[str],
+    bars_per_line: int = 2,
+) -> str:
+    """Yazıyla tab: ızgara adımı başına bir sütun, ölçüler ``|`` ile ayrılır.
+
+    ``tuning`` olağan akorttur; ``tab`` başka akorttaysa başlıkta belirtilir.
+    """
     names = [name.rstrip("0123456789") for name in tab.tuning][::-1]
     head = f"Akort (pesten tize): {' '.join(tab.tuning)}"
     if tab.tuning != tuple(tuning):

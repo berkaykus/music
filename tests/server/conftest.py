@@ -28,6 +28,7 @@ def isolated_home(tmp_path_factory, monkeypatch) -> Path:
     monkeypatch.setenv("STEMLAB_HOME", str(home))
     for name in ("STEMLAB_MODELS", "STEMLAB_DATA", "STEMLAB_DEV_CORS"):
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("STEMLAB_BACKEND", "fake")  # nota modelleri de indirilmesin
     return home
 
 

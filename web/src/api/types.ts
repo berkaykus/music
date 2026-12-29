@@ -115,7 +115,13 @@ export interface PitchState {
   versions: Record<string, string>;
 }
 
-export type NotePart = "bas" | "vokal" | "davul";
+export type NotePart = "bas" | "vokal" | "davul" | "gitar" | "piyano";
+
+/** Body of `POST /api/jobs/{id}/notes`: the parts that take long. Without effect when the stem is missing. */
+export interface NotesOptions {
+  guitar: boolean;
+  piano: boolean;
+}
 
 export interface NoteFile {
   name: string;
@@ -169,7 +175,7 @@ export interface NotesSummary {
   chords: Chord[];
   tuning_hz: number;
   tuning_cents: number;
-  /** Always all three; 0 = nothing was written for it. */
+  /** Bass, vocals and drums always (0 = nothing was written); guitar and piano only when written. */
   parts: { name: NotePart; count: number }[];
   warnings: string[];
   files: NoteFile[];

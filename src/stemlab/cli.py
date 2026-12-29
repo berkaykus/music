@@ -98,7 +98,7 @@ def _parser() -> argparse.ArgumentParser:
     sep.add_argument("--no-dither", action="store_true", help="16 bit'te dither uygulama")
 
     notes = commands.add_parser(
-        "transcribe", help="ayrılmış kanallardan nota, akor, bas tabı, ton ve tempo çıkar"
+        "transcribe", help="ayrılmış kanallardan nota, akor, tab, ton ve tempo çıkar"
     )
     notes.add_argument(
         "input", type=Path, help="'separate' çıktısı klasör (<şarkı> - <kanal>.wav/.flac)"
@@ -119,6 +119,15 @@ def _parser() -> argparse.ArgumentParser:
     notes.add_argument(
         "--chord-names", choices=("tr", "en"), default="tr",
         help="akor adları: tr (Rem, Sib; varsayılan) ya da en (Dm, Bb)",
+    )  # fmt: skip
+    notes.add_argument(
+        "--no-guitar", action="store_true",
+        help="gitar notasını atla (şarkının süresinin üçte biri kadar sürer, ilkinde model iner)",
+    )  # fmt: skip
+    notes.add_argument("--no-piano", action="store_true", help="piyano notasını atla")
+    notes.add_argument(
+        "--fewer-notes", action="store_true",
+        help="gitar ve piyanoda yalnız belirgin notaları yaz",
     )  # fmt: skip
 
     serve = commands.add_parser("serve", help="web arayüzünü ve HTTP API'yi başlat")
@@ -312,6 +321,15 @@ def _separate(args: argparse.Namespace) -> int:
     return 0
 
 
+def _print_step(message: str, fraction: float | None = None) -> None:
+    """Aşama başında bir satır; ekranda (dosyaya yönlendirilmemişse) uzun aşamanın yüzdesi de."""
+    if sys.stderr.isatty() and fraction is not None:
+        end = "\n" if fraction >= 1 else ""
+        print(f"\r{f'{message} (%{100 * fraction:.0f})':<72}", end=end, file=sys.stderr, flush=True)
+    elif fraction is None:
+        print(message, file=sys.stderr, flush=True)
+
+
 def _transcribe(args: argparse.Namespace) -> int:
     from .transcribe import transcribe_folder
 
@@ -319,7 +337,8 @@ def _transcribe(args: argparse.Namespace) -> int:
         args.input, args.output, args.grid, args.raw_timing,
         chord_names=args.chord_names,
         chord_detail="basit" if args.chords == "simple" else "ayrıntılı",
-        progress=lambda message: print(message, file=sys.stderr, flush=True),
+        progress=_print_step,
+        guitar=not args.no_guitar, piano=not args.no_piano, fewer_notes=args.fewer_notes,
     )  # fmt: skip
     for result in results.values():
         print(result.summary)

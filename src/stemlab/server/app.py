@@ -12,7 +12,7 @@ import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
@@ -48,6 +48,7 @@ from .schemas import (
     JobOptions,
     NotesFolderRequest,
     NotesOut,
+    NotesRequest,
     OpenFolderRequest,
     PeaksOut,
     PickedFolderOut,
@@ -136,7 +137,7 @@ def create_app(
     storage = Storage(Path(data_dir) if data_dir else paths.data_dir())
     manager = JobManager(engine, storage)
     pitch = PitchManager(engine, storage, separating=manager.is_busy)
-    notes = NotesManager(storage)
+    notes = NotesManager(storage, separating=manager.is_busy)
     gpu_task = GpuPackTask()
     # torch yüklenince paketin durumu (etkin mi) değişmiş olabilir.
     device = DeviceProbe(engine, on_ready=gpu_task.status.invalidate)
@@ -353,16 +354,16 @@ def create_app(
         return notes.status(job)
 
     @app.post("/api/jobs/{job_id}/notes")
-    def start_notes(job: DoneJob) -> NotesOut:
-        return notes.start(job)
+    def start_notes(job: DoneJob, body: NotesRequest | None = None) -> NotesOut:
+        return notes.start(job, body)
 
     @app.post("/api/jobs/{job_id}/notes/cancel")
     def cancel_notes(job: DoneJob) -> NotesOut:
         return notes.cancel(job)
 
     @app.get("/api/jobs/{job_id}/notes/tab")
-    def notes_tab(job: DoneJob) -> PlainTextResponse:
-        return PlainTextResponse(notes.tab(job), headers={"Cache-Control": "no-store"})
+    def notes_tab(job: DoneJob, part: Literal["bas", "gitar"] = "bas") -> PlainTextResponse:
+        return PlainTextResponse(notes.tab(job, part), headers={"Cache-Control": "no-store"})
 
     @app.get("/api/jobs/{job_id}/notes/files/{name}", response_class=FileResponse)
     def notes_file(job: DoneJob, name: str) -> FileResponse:
