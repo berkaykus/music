@@ -17,7 +17,8 @@ describe("split choice", () => {
   it("sends only what the mode and the preset allow", () => {
     const all = { mode: "manual", drums: true, vocals: true, other: true } as const;
     expect(jobOptions(preset(), DEFAULT_SPLIT)).toEqual({ preset: "balanced", ...none, auto_split: true });
-    expect(jobOptions(preset(), { ...all, mode: "auto" })).toEqual({ preset: "balanced", ...none, auto_split: true });
+    expect(jobOptions(preset(), { ...all, mode: "auto" })).toEqual({ preset: "balanced", ...none, auto_split: true, split_drums: true });
+    expect(jobOptions(preset({ supports_drum_split: false }), { ...all, mode: "auto" })).toEqual({ preset: "balanced", ...none, auto_split: true });
     expect(jobOptions(preset({ supports_other_split: false }), all)).toEqual({ preset: "balanced", ...none, split_drums: true, split_vocals: true });
     const plain = preset({ supports_drum_split: false, supports_vocal_split: false, supports_other_split: false });
     expect(jobOptions(plain, DEFAULT_SPLIT)).toEqual({ preset: "balanced", ...none });

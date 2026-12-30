@@ -40,7 +40,11 @@ def test_auto(make_wav, tmp_path, capsys):
     out = tmp_path / "cikti"
     assert cli.main(["separate", str(make_wav()), "-o", str(out), "--auto"]) == 0
     names = {p.stem.removeprefix("kaynak - ") for p in out.iterdir()}
-    assert {*MAIN_STEMS, "kick", "lead_vocals", "wind", "other_rest"} <= names
+    assert {*MAIN_STEMS, "lead_vocals", "wind", "other_rest"} <= names
+    assert "kick" not in names  # davul yalnızca --split-drums ile bölünür
+    out = tmp_path / "davullu"
+    assert cli.main(["separate", str(make_wav()), "-o", str(out), "--auto", "--split-drums"]) == 0
+    assert "kick" in {p.stem.removeprefix("kaynak - ") for p in out.iterdir()}
 
 
 def test_pitch(make_wav, tmp_path, capsys):

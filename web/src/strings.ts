@@ -26,7 +26,7 @@ const tr = {
     cpuCost: (factor: string) => `şarkı süresinin yaklaşık ${factor} katı`,
     splits: "Kanalları parçalara bölme",
     splitAuto: "Otomatik",
-    splitAutoHint: "Hangi kanalların kaç parçaya bölüneceğini program, şarkıda bulduğu enstrümanlara göre belirler; işlemcide ayırma daha uzun sürer.",
+    splitAutoHint: "Vokalin ve diğer enstrümanların kaç parçaya bölüneceğini program, şarkıda bulduklarına göre belirler. Davul tek kanal kalır; parçalarına ayrılması için aşağıdaki kutuyu işaretleyin.",
     splitManual: "Elle seç",
     splitManualHint: "Yalnızca işaretlediğiniz kanallar bölünür.",
     splitDrums: "Davulu parçalarına ayır",

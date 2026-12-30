@@ -81,6 +81,7 @@ class SeparationOptions:
     split_other: bool = False  # "diğer" kanalından üflemeli, yaylı ve org çıkar
     # True ise üç ``split_*`` seçeneği yok sayılır: ana ayırmadan sonra dolu çıkan her üst
     # kanal kendiliğinden bölünür, boş kanal için ek model geçişi yapılmaz.
+    # Vokal ve diğer kanalı için bölmeye motor karar verir; davul yine split_drums ile istenir.
     auto_split: bool = False
 
 

@@ -228,9 +228,9 @@ function UploadForm({ device }: { device: string | undefined }) {
                   </span>
                 </label>
               ))}
-              {split.mode === "manual" && (
+              {parts.some((part) => part.available && (split.mode === "manual" || part.key === "drums")) && (
                 <div className="split-parts" role="group" aria-label={t.upload.splitManual}>
-                  {parts.filter((part) => part.available).map((part) => (
+                  {parts.filter((part) => part.available && (split.mode === "manual" || part.key === "drums")).map((part) => (
                     <label key={part.key} className="check">
                       <input
                         type="checkbox"

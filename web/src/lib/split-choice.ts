@@ -51,7 +51,7 @@ export function jobOptions(preset: Preset, choice: SplitChoice): JobOptions {
   return {
     preset: preset.id,
     auto_split: !manual && canSplit(preset),
-    split_drums: manual && choice.drums && preset.supports_drum_split,
+    split_drums: choice.drums && preset.supports_drum_split,
     split_vocals: manual && choice.vocals && preset.supports_vocal_split,
     split_other: manual && choice.other && preset.supports_other_split,
   };

@@ -6,8 +6,8 @@ MP3, M4A ya da OGG olarak dışarı verir.
 - **Ana kanallar:** vokal, davul, bas, gitar, piyano, diğer
 - **Alt kanallar:** davul → kick, trampet, tomlar, hi-hat, ziller; vokal → ana vokal,
   geri vokal; diğer → üflemeliler, yaylılar, org, kalan. "Otomatik" seçiliyken (varsayılan)
-  program şarkıda bulduğu enstrümanlara göre hangi kanalı böleceğine kendi karar verir;
-  bulunmayan enstrümanın kanalı üretilmez
+  program vokali ve diğer kanalını şarkıda bulduklarına göre kendi böler; bulunmayan
+  enstrümanın kanalı üretilmez. Davul tek kanal kalır, yalnızca istenirse parçalarına ayrılır
 - **Ton değiştirme:** süreyi değiştirmeden −12…+12 yarım ton; şarkının tümü için (davullar
   varsayılan olarak hariç) ya da kanal başına. Dinlenen ve dışa aktarılan ses aynıdır
 - **Nota ve akor çıkarma:** bas, ana vokal, davul, gitar ve piyanonun notaları, şarkının
@@ -132,7 +132,7 @@ için güvence değildir. Stüdyo ile Dengeli arasındaki fark küçüktür (0,1
 
 ```
 stemlab separate sarki.mp3 -o cikti --preset balanced --split-drums --format wav --bit-depth 24
-stemlab separate sarki.mp3 -o cikti --auto            # bulunan enstrümanları alt kanallara da böl
+stemlab separate sarki.mp3 -o cikti --auto            # vokali ve diğer kanalını kendiliğinden böl (davul için --split-drums)
 stemlab separate sarki.mp3 -o cikti --pitch -2        # 2 yarım ton pes; davullar değişmez
 stemlab transcribe cikti -o notalar                   # ayrılmış kanallardan nota ve akor
 stemlab serve            # web arayüzü: http://127.0.0.1:8000

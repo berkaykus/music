@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import threading
 
 import numpy as np
@@ -60,8 +61,8 @@ def check_sums(result) -> None:
 @pytest.mark.parametrize("preset", ["fast", "balanced", "studio"])
 def test_auto_splits_everything_present(make_wav, tmp_path, preset):
     backend = Recorder()
-    # Otomatik kip açıkken tek tek seçenekler yok sayılır.
-    options = SeparationOptions(preset, split_drums=False, auto_split=True)
+    # Otomatik kip vokali ve diğer kanalını kendisi böler; davul ayrıca istenir.
+    options = SeparationOptions(preset, split_drums=True, auto_split=True)
     result = StemEngine(backend).separate(make_wav(3.0, 48000), tmp_path / "out", options)
     check_sums(result)
     assert backend.models[-3:] == ["drumsep", "karaoke", "instruments"]
@@ -72,6 +73,15 @@ def test_auto_splits_everything_present(make_wav, tmp_path, preset):
     # Yazılmayan kanal için dosya da kalmamalı.
     written = {p.stem for p in (tmp_path / "out").iterdir()}
     assert written == {s.name for s in result.stems}
+
+
+@needs_ffmpeg
+def test_auto_keeps_drums_whole_unless_asked(make_wav, tmp_path):
+    backend = Recorder()
+    result = StemEngine(backend).separate(make_wav(3.0), tmp_path / "out", AUTO)
+    check_sums(result)
+    assert "drumsep" not in backend.models
+    assert {s.parent for s in result.stems} == {None, "vocals", "other"}
 
 
 @needs_ffmpeg
@@ -108,7 +118,8 @@ def test_auto_on_silence_runs_nothing(make_wav, tmp_path):
 @needs_ffmpeg
 def test_auto_progress(make_wav, tmp_path):
     events = []
-    StemEngine(FakeBackend()).separate(make_wav(20.0), tmp_path / "out", AUTO, events.append)
+    options = dataclasses.replace(AUTO, split_drums=True)
+    StemEngine(FakeBackend()).separate(make_wav(20.0), tmp_path / "out", options, events.append)
     fractions = [e.fraction for e in events]
     assert fractions == sorted(fractions)
     assert fractions[0] < 0.1 and fractions[-1] == 1.0 and max(fractions[:-1]) < 1.0
@@ -224,7 +235,9 @@ def test_auto_drops_absent_drum_parts(make_wav, tmp_path):
                 result["toms"][:] = 0
             return result
 
-    result = StemEngine(NoToms()).separate(make_wav(3.0), tmp_path / "a", AUTO)
+    result = StemEngine(NoToms()).separate(
+        make_wav(3.0), tmp_path / "a", dataclasses.replace(AUTO, split_drums=True)
+    )
     check_sums(result)
     drums = [s.name for s in result.stems if s.parent == "drums"]
     assert drums == ["kick", "snare", "hihat", "cymbals"]

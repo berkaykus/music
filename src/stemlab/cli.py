@@ -69,7 +69,7 @@ def _parser() -> argparse.ArgumentParser:
     )  # fmt: skip
     sep.add_argument(
         "--auto", action="store_true",
-        help="bulunan her enstrümanı kendiliğinden alt kanallarına ayır (--split-* yok sayılır)",
+        help="vokali ve diğer kanalını kendiliğinden alt kanallarına ayır; davul için --split-drums",
     )  # fmt: skip
     sep.add_argument(
         "--pitch", type=_semitones, default=0.0, metavar="YARIM_TON",

@@ -336,8 +336,13 @@ def _pass_cost(step: Pass, seconds: float) -> float:
 
 
 def _wanted_splits(options: SeparationOptions) -> list[Split]:
-    """İstenen alt ayırmalar. Otomatik kipte hepsi adaydır; boş üst kanalınkiler sonra elenir."""
-    return [s for s in SPLITS if options.auto_split or getattr(options, s.option)]
+    """İstenen alt ayırmalar. Otomatik kipte vokal ve diğer kanalınınkiler adaydır; boş üst
+    kanalınkiler sonra elenir. Davul, otomatik kipte de yalnızca açıkça istenirse bölünür."""
+    return [
+        s
+        for s in SPLITS
+        if getattr(options, s.option) or (options.auto_split and s.option != "split_drums")
+    ]
 
 
 def stem_names(options: SeparationOptions) -> list[str]:

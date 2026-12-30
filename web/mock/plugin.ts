@@ -67,7 +67,7 @@ const STAGES: [stage: string, message: string, weight: number][] = [
 
 /** Splitting stage → the stem it divides. */
 const SPLITS = { split_drums: "drums", split_vocals: "vocals", split_other: "other" } as const;
-const splits = (options: JobOptions, stage: string) => options.auto_split || options[stage as keyof typeof SPLITS];
+const splits = (options: JobOptions, stage: string) => (options.auto_split && stage !== "split_drums") || options[stage as keyof typeof SPLITS];
 
 const CANCELLING = "İptal ediliyor…";
 const system: System = {
