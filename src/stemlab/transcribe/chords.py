@@ -118,6 +118,7 @@ class Chord:
     beats: int = 1
     measure: int = 0  # ``SongInfo.measure_starts`` içindeki yeri
     beat_in_measure: int = 0
+    edited: bool = False  # elle yazıldı ya da süresi elle değiştirildi
 
     @property
     def sure(self) -> bool:
@@ -573,7 +574,8 @@ def merge(parts: Sequence[Chord]) -> list[Chord]:
                 name: (getattr(last, name) * last.beats + getattr(part, name) * part.beats) / total
                 for name in ("confidence", "detail_confidence", "fit")
             }
-            out[-1] = replace(last, end=part.end, beats=total, **mean)
+            edited = last.edited or part.edited
+            out[-1] = replace(last, end=part.end, beats=total, edited=edited, **mean)
         else:
             out.append(part)
     return out
@@ -595,3 +597,75 @@ def _place(parts: list[Chord], info: SongInfo, duration: float) -> list[Chord]:
             )
         )
     return out
+
+
+# -- elle düzeltme ----------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ChordEdit:
+    """Elle düzeltilmiş listedeki bir akor; yeri önceki akorların sürelerinden çıkar."""
+
+    beats: int
+    root: int | None  # None: akor yok
+    quality: str = "N"
+    bass: int | None = None
+
+
+def edit_chords(
+    original: Sequence[Chord], edits: Sequence[ChordEdit], info: SongInfo
+) -> list[Chord]:
+    """Programın bulduğu akorlar yerine ``edits``; yeri, süresi ve adı aynı kalanlar değişmez.
+
+    Değişenler ``edited`` işareti alır ve kesin sayılır. Aynı adlı komşular birleştirilmez:
+    ikiye bölünen akorun yarısı sonra değiştirilebilsin.
+    """
+    if any(edit.beats < 1 for edit in edits):
+        raise ValueError("Her akor en az bir vuruş sürmeli.")
+    if sum(edit.beats for edit in edits) != sum(chord.beats for chord in original):
+        raise ValueError("Akorların toplam süresi şarkınınkiyle aynı değil.")
+    known = {chord.beat: chord for chord in original}
+    out, beat = [], 0
+    for edit in edits:
+        chord = _by_hand(edit, beat, info)
+        old = known.get(beat)
+        same = old is not None and all(
+            getattr(old, name) == getattr(chord, name)
+            for name in ("beats", "root", "quality", "bass")
+        )
+        out.append(old if same else chord)
+        beat += edit.beats
+    return _place(out, info, original[-1].end)
+
+
+def _by_hand(edit: ChordEdit, beat: int, info: SongInfo) -> Chord:
+    if edit.root is None:
+        return Chord(0, 0, None, beat=beat, beats=edit.beats, edited=True)
+    if edit.quality not in QUALITIES:
+        raise ValueError(f"Bilinmeyen akor türü: {edit.quality}")
+    if any(pitch not in range(12) for pitch in (edit.root, edit.bass) if pitch is not None):
+        raise ValueError("Akorun kökü ve bası 0 (Do) ile 11 (Si) arasında olmalı.")
+    minor = (edit.root + 3) % 12 in info.scale and (edit.root + 4) % 12 not in info.scale
+    return Chord(
+        0, 0, edit.root,
+        base=QUALITIES[edit.quality].base or ("min" if minor else "maj"),
+        quality=edit.quality, bass=None if edit.bass == edit.root else edit.bass,
+        confidence=1.0, detail_confidence=1.0, fit=1.0, beat=beat, beats=edit.beats, edited=True,
+    )  # fmt: skip
+
+
+def keep_edits(found: Sequence[Chord], before: Sequence[Chord], info: SongInfo) -> list[Chord]:
+    """Yeniden bulunan akorlar; ``before`` içinde elle düzeltilmiş olanlar kendi yerinde kalır.
+
+    İki liste aynı vuruşlara göre yazılmış olmalıdır.
+    """
+    owner = [chord for chord in found for _ in range(chord.beats)]
+    for chord in before:
+        if chord.edited:
+            owner[chord.beat : chord.beat + chord.beats] = [chord] * chord.beats
+    out, beat = [], 0
+    for _, run in itertools.groupby(owner, key=id):
+        group = list(run)
+        out.append(replace(group[0], beat=beat, beats=len(group)))
+        beat += len(group)
+    return _place(out, info, found[-1].end)

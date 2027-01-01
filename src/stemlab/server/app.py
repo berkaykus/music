@@ -40,6 +40,7 @@ from .pitching import ORIGINAL, PitchManager
 from .previews import SOURCE_PREVIEW
 from .schemas import (
     BitDepthIn,
+    ChordsRequest,
     ExportRequest,
     FolderExportOut,
     FolderExportRequest,
@@ -136,8 +137,8 @@ def create_app(
         engine = get_engine()
     storage = Storage(Path(data_dir) if data_dir else paths.data_dir())
     manager = JobManager(engine, storage)
-    pitch = PitchManager(engine, storage, separating=manager.is_busy)
-    notes = NotesManager(storage, separating=manager.is_busy)
+    pitch = PitchManager(engine, storage, separating=manager.is_separating)
+    notes = NotesManager(storage, separating=manager.is_separating)
     gpu_task = GpuPackTask()
     # torch yüklenince paketin durumu (etkin mi) değişmiş olabilir.
     device = DeviceProbe(engine, on_ready=gpu_task.status.invalidate)
@@ -360,6 +361,10 @@ def create_app(
     @app.post("/api/jobs/{job_id}/notes/cancel")
     def cancel_notes(job: DoneJob) -> NotesOut:
         return notes.cancel(job)
+
+    @app.put("/api/jobs/{job_id}/notes/chords")
+    def edit_chords(job: DoneJob, body: ChordsRequest) -> NotesOut:
+        return notes.edit_chords(job, body.chords)
 
     @app.get("/api/jobs/{job_id}/notes/tab")
     def notes_tab(job: DoneJob, part: Literal["bas", "gitar"] = "bas") -> PlainTextResponse:

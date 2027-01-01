@@ -1,5 +1,6 @@
 /** Made-up transcription result, in the shape of `GET /api/jobs/{id}/notes`. */
-import type { Chord, NoteFile, NotePart, NotesOptions, NotesSummary } from "../src/api/types";
+import type { Chord, ChordEdit, NoteFile, NotePart, NotesOptions, NotesOverrides, NotesSummary } from "../src/api/types";
+import { solfege } from "../src/lib/chords.ts";
 
 const MEASURES = 34;
 const MEASURE_SECONDS = 1.875;
@@ -32,6 +33,36 @@ const PROGRESSION: Symbol[] = [
   ["Rem", "Dm", "i", 4], ["Mim7b5", "Em7b5", "iiø7", 1, ["Midim", "Edim", "ii°"], true], ["La7", "A7", "V7*", 1, LA], ["Rem", "Dm", "i", 1], ["Do#dim7", "C#dim7", "♯vii°7*", 1, ["Do#dim", "C#dim", "♯vii°*"], true],
 ];
 
+const PITCH: Record<string, number> = { C: 0, "C#": 1, D: 2, E: 4, F: 5, G: 7, A: 9, Bb: 10 };
+const NAMES = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"];
+
+function partsOfName(name: string): Pick<Chord, "root" | "quality" | "bass"> {
+  const [, root = "", suffix = "", bass] = /^([A-G][#b]?)([^/]*)(?:\/(.+))?$/.exec(name) ?? [];
+  if (!root) return { root: null, quality: "N", bass: null };
+  return { root: PITCH[root]!, quality: { "": "maj", m: "min" }[suffix] ?? suffix, bass: bass ? PITCH[bass]! : null };
+}
+
+/** The server's answer to edited chords, without the degrees. */
+export function editedChords(edits: ChordEdit[]): Chord[] {
+  const found = mockChords();
+  let at = 0;
+  return edits.map((edit) => {
+    const old = found.find((c) => c.measure * 4 + c.beat === at);
+    const start = at;
+    at += edit.beats;
+    if (old && old.beats === edit.beats && old.root === edit.root && old.quality === edit.quality && old.bass === edit.bass) return old;
+    const suffix = { maj: "", min: "m", N: "" }[edit.quality] ?? edit.quality;
+    const name = edit.root === null ? "N" : NAMES[edit.root]! + suffix + (edit.bass === null ? "" : `/${NAMES[edit.bass]}`);
+    const second = (beat: number) => (beat * MEASURE_SECONDS) / 4;
+    return {
+      ...edit, start: second(start), end: second(at), measure: Math.floor(start / 4), beat: start % 4, edited: true, sure: true, confidence: 1, detail_confidence: 1,
+      name_tr: name === "N" ? name : solfege(name), name_en: name, degree: "?", simple_tr: name === "N" ? name : solfege(name), simple_en: name, simple_degree: "?",
+    };
+  });
+}
+
+const AUTOMATIC: NotesOverrides = { tempo: null, beats_per_bar: null, bar_shift: 0, key: null };
+
 function mockChords(): Chord[] {
   const chords: Chord[] = [];
   const total = MEASURES * 4;
@@ -41,6 +72,7 @@ function mockChords(): Chord[] {
     chords.push({
       start: second(at), end: second(at + beats), measure: Math.floor(at / 4), beat: at % 4, beats, name_tr, name_en, degree,
       simple_tr: simple[0], simple_en: simple[1], simple_degree: simple[2], confidence: 0.9, detail_confidence: doubtful ? 0.3 : 0.8, sure: !doubtful,
+      ...partsOfName(name_en), edited: false,
     });
     at += beats;
   };
@@ -49,18 +81,22 @@ function mockChords(): Chord[] {
   return chords;
 }
 
-export const notesSummary = (title: string, options = ALL): NotesSummary => ({
+export const notesSummary = (title: string, options = ALL, overrides = AUTOMATIC, edits: ChordEdit[] | null = null): NotesSummary => ({
   key: { name: "Re minör", score: 1.02 },
   key_confidence: 0.35,
   alternatives: [{ name: "Re majör", score: 0.97 }, { name: "Sol minör", score: 0.71 }, { name: "Fa majör", score: 0.66 }, { name: "La minör", score: 0.58 }],
-  tempo: 127.96,
+  tempo: 127.96 * ({ half: 0.5, double: 2 }[String(overrides.tempo)] ?? 1),
+  overrides,
+  detected: { key: "Re minör", tempo: 127.96, meter: "4/4" },
+  correctable: true,
+  edits_dropped: false,
   tempo_alternative: 63.98,
   tempo_steady: true,
   meter: "4/4",
   meter_is_guess: true,
   measure_starts: Array.from({ length: MEASURES }, (_, i) => i * MEASURE_SECONDS),
   pickup_beats: 0,
-  chords: mockChords(),
+  chords: edits ? editedChords(edits) : mockChords(),
   tuning_hz: 442.31,
   tuning_cents: 9.1,
   parts: partsOf(options).map((name) => ({ name, count: COUNTS[name] })),

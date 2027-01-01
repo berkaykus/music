@@ -2,7 +2,9 @@
 
 Üretim geçici klasörde yapılır, bitince ``notes/<sürüm>/`` olarak iş klasörüne taşınır.
 Kayıt ``notes.json``'dadır: hazır sonucun klasörü ve özeti, bir de üretimin sürüp sürmediği.
-Yeniden çıkarma bitene kadar eski sonuç yerinde kalır.
+Yeniden çıkarma bitene kadar eski sonuç yerinde kalır. Sonuç klasöründeki ``kaynak.json``
+(``transcribe.saved``) indirilmez: ızgaraya oturtulmamış notalar ile akorları tutar. Tempo, ölçü
+ya da ton elle değişince notalar oradan alınır; akor düzeltilince dosyalar oradan yeniden yazılır.
 """
 
 from __future__ import annotations
@@ -19,26 +21,33 @@ import uuid
 import zipfile
 from collections import deque
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from fastapi import HTTPException
 from starlette.responses import FileResponse
 
-from stemlab.transcribe import Chord, SongInfo, Transcription, transcribe_stems
-from stemlab.transcribe.folder import POLYPHONIC
+from stemlab import __version__
+from stemlab.transcribe import Chord, SongInfo, Transcription, saved, transcribe_stems
+from stemlab.transcribe.chords import ChordEdit, edit_chords, keep_edits
+from stemlab.transcribe.folder import POLYPHONIC, rewrite
 from stemlab.transcribe.polyphonic import default_threads
+from stemlab.transcribe.song import Overrides
 from stemlab.types import MAIN_STEMS, SUBSTEM_PARENTS, JobCancelled
 
 from . import fsutil
 from .exports import TemporaryFileResponse, disk_is_full
 from .schemas import (
+    ChordEditIn,
     ChordOut,
+    DetectedOut,
     Job,
     KeyOut,
     NoteFileOut,
     NotePartOut,
+    NotesKey,
     NotesOut,
+    NotesOverrides,
     NotesRequest,
     NotesSummary,
     finite,
@@ -66,6 +75,10 @@ _STAGES = {
     "piyano": ("Piyano notaları yazılıyor", 3.1),
 }
 _DOWNLOADING = "model indiriliyor"
+_SAVED = "kaynak.json"
+NOT_CORRECTABLE = (
+    "Bu sonuç önceki sürümle çıkarıldı; akorlarını düzeltmek için notaları yeniden çıkarın."
+)
 # Motor komut satırı seçeneğini söyler; pencerede karşılığı olan ayar yazılır.
 _CLI_HINT = "ayırmayı --split-drums ile yapın"
 _UI_HINT = "şarkıyı davulu parçalarına bölerek yeniden ayırın"
@@ -87,6 +100,11 @@ class _Run:
     fraction: float | None = None  # aşamanın biten bölümü; motor bildirmiyorsa süreden tahmin
     download: str = ""  # model iniyorsa iletisi
     quick_seconds: float | None = None  # gitar ve piyanodan önceki aşamaların süresi
+    before: saved.Saved | None = None  # notaları yeniden kullanılan önceki sonuç
+
+    @property
+    def known(self) -> dict:
+        return self.before.result.raw if self.before is not None else {}
 
     @property
     def stages(self) -> list[str]:
@@ -94,7 +112,8 @@ class _Run:
         wanted = {"guitar": self.options.guitar, "piano": self.options.piano}
         return [
             name for name in _STAGES
-            if (stem := POLYPHONIC.get(name)) is None or stem in present and wanted[stem]
+            if name not in self.known
+            and ((stem := POLYPHONIC.get(name)) is None or stem in present and wanted[stem])
         ]  # fmt: skip
 
 
@@ -121,6 +140,7 @@ class NotesManager:
         self._deleted: set[str] = set()
         self._queue: deque[_Run] = deque()
         self._active: _Run | None = None
+        self._editing = threading.Lock()  # akor düzeltmeleri sırayla yazılır
         self._idle = threading.Condition(self._lock)
         self._stopping = False
         # Bir saniyelik sesin ilk beş aşamadaki işlenme süresi; her üretimde güncellenir
@@ -177,6 +197,61 @@ class NotesManager:
                 state.error = None
                 self._save(job.id, state)
             return self._describe(state)
+
+    def edit_chords(self, job: Job, edits: list[ChordEditIn] | None) -> NotesOut:
+        """Akorları değiştirir, akor taşıyan bütün dosyaları yeniden yazar; ses incelenmez."""
+        with self._editing:
+            with self._lock:
+                state = self._state(job)
+                if state.run is not None:
+                    raise HTTPException(409, "Notalar yeniden çıkarılırken akorlar düzeltilemez.")
+                if state.folder is None or state.summary is None:
+                    raise HTTPException(409, "Bu şarkının notaları henüz çıkarılmadı.")
+                source = self._folder(job.id) / state.folder / _SAVED
+            before = self._saved(source)
+            if before is None or not before.found:
+                raise HTTPException(409, NOT_CORRECTABLE)
+            chords = before.found
+            if edits is not None:
+                wanted = [ChordEdit(e.beats, e.root, e.quality, e.bass) for e in edits]
+                try:
+                    chords = edit_chords(before.found, wanted, before.result.info)
+                except ValueError as exc:
+                    raise HTTPException(422, str(exc)) from None
+            workdir = self._storage.new_tmp("notes")
+            try:
+                out_dir = workdir / "out"
+                result = rewrite(before.result, before.song, out_dir, chords)
+                after = replace(before, result=result)
+                saved.save(out_dir / _SAVED, after, result.raw)
+                summary = _summarize(result, out_dir)
+                with self._lock:
+                    if self._state(job) is not state or state.run is not None:
+                        raise HTTPException(409, "Notalar bu sırada değişti; yeniden deneyin.")
+                    return self._describe(self._replace(job.id, out_dir, summary))
+            finally:
+                self._storage.janitor.discard(workdir)
+
+    @staticmethod
+    def _saved(path: Path) -> saved.Saved | None:
+        try:
+            return saved.load(path)
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError) as exc:
+            log.warning("Saklanan notalar okunamadı: %s (%s)", path, exc)
+            return None
+
+    def _replace(self, job_id: str, out_dir: Path, summary: NotesSummary) -> _State:
+        """Kilit altında: üretilmiş klasörü geçerli sonuç yapar, eskisini siler."""
+        name = uuid.uuid4().hex[:8]
+        self._folder(job_id).mkdir(exist_ok=True)
+        fsutil.replace(out_dir, self._folder(job_id) / name)
+        ready = _State(folder=name, summary=summary)
+        self._save(job_id, ready)
+        self._states[job_id] = ready
+        self._clean(job_id, ready)
+        return ready
 
     # -- dosyalar ---------------------------------------------------------------
     def tab(self, job: Job, part: str = "bas") -> str:
@@ -314,8 +389,8 @@ class NotesManager:
         try:
             # İş silinirse klasörü yeniden oluşmasın diye çıktı iş klasörünün dışında üretilir.
             workdir = self._storage.new_tmp("notes")
-            result = self._transcribe(run, workdir / "out")
-            self._publish(run, workdir / "out", result)
+            result, dropped = self._transcribe(run, workdir / "out")
+            self._publish(run, workdir / "out", result, dropped)
         except JobCancelled:
             pass
         except BaseException as exc:  # noqa: BLE001 - iş parçacığında kaybolmasın
@@ -336,7 +411,7 @@ class NotesManager:
             self._idle.notify_all()
             self._pump()
 
-    def _transcribe(self, run: _Run, out_dir: Path) -> Transcription:
+    def _transcribe(self, run: _Run, out_dir: Path) -> tuple[Transcription, bool]:
         song = safe_base_name(run.job.filename)
 
         def report(message: str, fraction: float | None = None) -> None:
@@ -360,33 +435,50 @@ class NotesManager:
             if s.name in _KNOWN
         }
         report("")
-        return transcribe_stems(
+        with self._lock:
+            folder = self._state(run.job).folder
+        before = folder and self._saved(self._folder(run.job.id) / folder / _SAVED)
+        if before and run.options.reuse and before.version == __version__:
+            run.before = before
+        result = transcribe_stems(
             song, stems, out_dir, progress=report, guitar=run.options.guitar,
             piano=run.options.piano, threads=self._threads, cancel=run.cancel,
+            overrides=_overrides(run.options.overrides), known=run.known,
         )  # fmt: skip
+        return self._with_edits(run, result, before or None, song, out_dir)
+
+    def _with_edits(
+        self, run: _Run, result: Transcription, before: saved.Saved | None, song: str, out_dir: Path
+    ) -> tuple[Transcription, bool]:
+        """Önceki sonuçta elle düzeltilmiş akorları vuruşlar aynı kaldıysa taşır, sonucu saklar.
+
+        İkinci değer: düzeltmeler vardı ama bırakıldı."""
+        found, dropped = result.chords, False
+        if before is not None and any(chord.edited for chord in before.result.chords):
+            dropped = not (found and _same_beats(before.result.info, result.info))
+            if not dropped:
+                chords = keep_edits(found, before.result.chords, result.info)
+                for path in result.files:
+                    path.unlink()
+                result = rewrite(result, song, out_dir, chords)
+        raw = {**run.known, **result.raw}
+        saved.save(out_dir / _SAVED, saved.Saved(result, found, song), raw)
+        return result, dropped
 
     def _threads(self) -> int:
         return max(1, (os.cpu_count() or 1) // 4) if self._separating() else default_threads()
 
-    def _publish(self, run: _Run, out_dir: Path, result: Transcription) -> None:
-        for path in result.files:
-            if path.name.endswith(" - bilgi.txt"):
-                text = path.read_text("utf-8")
-                path.write_text(text.replace(_CLI_HINT, _UI_HINT), encoding="utf-8")
-        summary = _summarize(result)
-        name = uuid.uuid4().hex[:8]
+    def _publish(self, run: _Run, out_dir: Path, result: Transcription, dropped: bool) -> None:
+        summary = _summarize(result, out_dir)
+        summary.edits_dropped = dropped
         with self._lock:  # iptal ile sonucun görünür olması birbirini dışlar
             if run.cancel.is_set():
                 raise JobCancelled
             state = self._states[run.job.id]
-            self._folder(run.job.id).mkdir(exist_ok=True)
-            fsutil.replace(out_dir, self._folder(run.job.id) / name)
-            ready = _State(folder=name, summary=summary)
-            self._save(run.job.id, ready)
-            self._states[run.job.id] = ready
+            self._replace(run.job.id, out_dir, summary)
             state.run = None
-            self._clean(run.job.id, ready)
-            if run.started is not None and run.job.source.duration > 20:
+            timed = run.started is not None and not run.known
+            if timed and run.job.source.duration > 20:
                 spent = run.quick_seconds or time.monotonic() - run.started
                 pace = spent / run.job.source.duration
                 self._pace += 0.5 * (pace - self._pace)
@@ -429,8 +521,27 @@ def _text_kind(label: str) -> str:
     return "tab" if label.endswith(" tab") else "chords" if label == "akorlar" else "info"
 
 
-def _summarize(result: Transcription) -> NotesSummary:
-    info = result.info
+def _overrides(given: NotesOverrides) -> Overrides:
+    key = given.key and (given.key.tonic, given.key.mode)
+    return Overrides(given.tempo, given.beats_per_bar, given.bar_shift, key)
+
+
+def _same_beats(old: SongInfo, new: SongInfo) -> bool:
+    """Tempo ve ölçü aynı mı; ölçü başının kayması akorların vuruşlardaki yerini değiştirmez."""
+    return (
+        old.beats_per_bar == new.beats_per_bar
+        and len(old.beats) == len(new.beats)
+        and all(abs(a - b) < 0.01 for a, b in zip(old.beats, new.beats, strict=True))
+    )
+
+
+def _summarize(result: Transcription, folder: Path) -> NotesSummary:
+    """Dosyaları da pencereye uydurur: komut satırı seçeneğinin yerine ayarın adı yazılır."""
+    for path in result.files:
+        if path.name.endswith(" - bilgi.txt"):
+            text = path.read_text("utf-8")
+            path.write_text(text.replace(_CLI_HINT, _UI_HINT), encoding="utf-8")
+    info, given, detected = result.info, result.overrides, result.detected
     parts = [*PARTS, *(p for p in POLYPHONIC if result.notes.get(p))]
     files = []
     for path in result.files:
@@ -459,6 +570,19 @@ def _summarize(result: Transcription) -> NotesSummary:
         chords=[_chord(chord, info) for chord in result.chords],
         tuning_hz=finite(info.reference_hz, 1000),
         tuning_cents=finite(info.tuning_cents),
+        overrides=NotesOverrides(
+            tempo=given.tempo,
+            beats_per_bar=given.beats_per_bar,
+            bar_shift=given.bar_shift,
+            key=given.key and NotesKey(tonic=given.key[0], mode=given.key[1]),
+        ),
+        detected=detected
+        and DetectedOut(
+            key=detected.key,
+            tempo=finite(detected.tempo, 1000),
+            meter=f"{detected.beats_per_bar}/4",
+        ),
+        correctable=bool(result.chords) and (folder / _SAVED).is_file(),
         parts=[NotePartOut(name=p, count=len(result.notes.get(p, ()))) for p in parts],
         warnings=[w.replace(_CLI_HINT, _UI_HINT) for w in result.warnings],
         files=files,
@@ -482,4 +606,8 @@ def _chord(chord: Chord, info: SongInfo) -> ChordOut:
         confidence=round(finite(chord.confidence), 2),
         detail_confidence=round(finite(chord.detail_confidence), 2),
         sure=chord.sure,
+        root=chord.root,
+        quality=chord.quality,
+        bass=chord.bass,
+        edited=chord.edited,
     )

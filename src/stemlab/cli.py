@@ -40,6 +40,26 @@ def _gain(text: str) -> tuple[str, float]:
         ) from None
 
 
+def _tempo(text: str) -> float | str:
+    if text in ("half", "double"):
+        return text
+    try:
+        return float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            f"beklenen: vuruş/dakika sayısı, half ya da double ({text!r})"
+        ) from None
+
+
+def _key(text: str) -> tuple[int, str]:
+    from .transcribe.song import parse_key
+
+    try:
+        return parse_key(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from None
+
+
 def _semitones(text: str) -> float:
     try:
         value = float(text)
@@ -132,6 +152,21 @@ def _parser() -> argparse.ArgumentParser:
     notes.add_argument(
         "--fewer-notes", action="store_true",
         help="gitar ve piyanoda yalnız belirgin notaları yaz",
+    )  # fmt: skip
+    notes.add_argument(
+        "--tempo", type=_tempo, metavar="SAYI|half|double",
+        help="tempoyu elle ver: vuruş/dakika ya da bulunanın yarısı / iki katı",
+    )  # fmt: skip
+    notes.add_argument(
+        "--beats-per-bar", type=int, choices=(3, 4, 6), help="ölçüdeki vuruş sayısını elle ver"
+    )
+    notes.add_argument(
+        "--bar-shift", type=int, default=0, metavar="VURUŞ",
+        help="ölçü başlarını bu kadar vuruş ileri al (geri almak için eksi sayı)",
+    )  # fmt: skip
+    notes.add_argument(
+        "--key", type=_key, metavar="TON",
+        help="tonu elle ver: C, Am, F#m, Bb ya da Do, Lam, Fa#m, Sib",
     )  # fmt: skip
 
     serve = commands.add_parser("serve", help="web arayüzünü ve HTTP API'yi başlat")
@@ -336,6 +371,7 @@ def _print_step(message: str, fraction: float | None = None) -> None:
 
 def _transcribe(args: argparse.Namespace) -> int:
     from .transcribe import transcribe_folder
+    from .transcribe.song import Overrides
 
     results = transcribe_folder(
         args.input, args.output, args.grid, args.raw_timing,
@@ -344,6 +380,7 @@ def _transcribe(args: argparse.Namespace) -> int:
         progress=_print_step,
         guitar=not args.no_guitar, piano=not args.no_piano, fewer_notes=args.fewer_notes,
         chord_model=not args.no_chord_model,
+        overrides=Overrides(args.tempo, args.beats_per_bar, args.bar_shift, args.key),
     )  # fmt: skip
     for result in results.values():
         print(result.summary)

@@ -9,6 +9,7 @@ import pytest
 from note_cases import RATE, drum_audio, drum_pattern, song
 
 from stemlab.transcribe import SongInfo, analyze_song
+from stemlab.transcribe.song import Overrides, hear_song, parse_key
 from stemlab.transcribe.types import key_fifths, key_name, spell
 
 pytest.importorskip("librosa")
@@ -104,3 +105,77 @@ def test_key_names_and_spelling():
                 base = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}[letter]
                 assert base + alter + 12 * (octave + 1) == pitch
                 assert abs(alter) < 2 or abs(info.fifths) >= 5
+
+
+# -- elle verilen değerler ----------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def heard():
+    harmonic, drums, bass = song(9, "minor", 120)
+    return hear_song(harmonic, RATE, drums=drums, bass=bass), len(harmonic) / RATE
+
+
+def test_half_and_double_tempo_use_the_same_beats(heard):
+    found, seconds = heard
+    plain = found.info()
+    beats = np.array(plain.beats)
+    for name, factor in (("half", 0.5), ("double", 2.0)):
+        info = found.info(Overrides(tempo=name))
+        assert info.tempo == pytest.approx(factor * plain.tempo, rel=1e-3)
+        assert info.tempo_alternative is None and info.steady == plain.steady
+        assert info.beats[0] <= 0.75 * 60 / info.tempo and info.beats[-1] >= seconds
+        mine, others = (info.beats, beats) if factor < 1 else (beats, info.beats)
+        inside = [b for b in mine if others[0] <= b <= others[-1]]
+        assert all(np.min(np.abs(np.array(others) - b)) < 1e-6 for b in inside)
+        again = found.info(Overrides(tempo=round(factor * plain.tempo, 1)))
+        assert again.beats == info.beats  # yuvarlanmış sayı da aynı vuruşları verir
+    half = found.info(Overrides(tempo="half"))
+    first = half.beats[half.downbeat]
+    assert (first - 0.2 + 0.05) % 1.0 < 0.1  # vuruş, ölçünün 1 ve 3'üne düşer
+
+
+def test_exact_tempo_meter_shift_and_key(heard):
+    found, seconds = heard
+    plain = found.info()
+    info = found.info(Overrides(tempo=97.0))
+    assert np.allclose(np.diff(info.beats), 60 / 97) and info.beats[-1] >= seconds
+    for meter in (3, 4, 6):
+        info = found.info(Overrides(beats_per_bar=meter))
+        assert info.beats_per_bar == meter and info.beats == plain.beats
+        for shift in (-1, 2, 5):
+            moved = found.info(Overrides(beats_per_bar=meter, bar_shift=shift))
+            assert moved.downbeat == (info.downbeat + shift) % meter
+    info = found.info(Overrides(key=(0, "major")))
+    assert (info.key, info.key_confidence) == ("Do majör", 1.0)
+    assert info.alternatives[0].name == "La minör" and len(info.alternatives) == 4
+    assert found.info(Overrides()) == plain
+
+
+def test_short_sound_can_be_counted_by_hand():
+    time = np.arange(int(1.5 * RATE)) / RATE
+    tone = 0.3 * np.sin(2 * np.pi * 220 * time)
+    for tempo in ("half", "double", 30, 77, 400):
+        info = analyze_song(tone, RATE, overrides=Overrides(tempo, 3, 1))
+        assert np.all(np.diff(info.beats) > 0) and info.beats[-1] >= 1.5
+        assert info.downbeat < 3
+
+
+@pytest.mark.parametrize(
+    "wrong",
+    [{"tempo": "triple"}, {"tempo": 5}, {"tempo": float("nan")}, {"beats_per_bar": 5},
+     {"key": (12, "major")}, {"key": (0, "dorian")}],
+)  # fmt: skip
+def test_wrong_overrides(wrong):
+    with pytest.raises(ValueError):
+        Overrides(**wrong)
+
+
+def test_parse_key():
+    texts = {"C": (0, "major"), "Am": (9, "minor"), "F#m": (6, "minor"), "Bb": (10, "major"),
+             "Mi": (4, "major"), "Mim": (4, "minor"), "Sib": (10, "major"), "Solm": (7, "minor"),
+             "Cb": (11, "major")}  # fmt: skip
+    assert {text: parse_key(text) for text in texts} == texts
+    for wrong in ("", "H", "am", "Do majör"):
+        with pytest.raises(ValueError, match="Ton anlaşılamadı"):
+            parse_key(wrong)

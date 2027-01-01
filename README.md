@@ -12,7 +12,9 @@ MP3, M4A ya da OGG olarak dışarı verir.
   varsayılan olarak hariç) ya da kanal başına. Dinlenen ve dışa aktarılan ses aynıdır
 - **Nota ve akor çıkarma:** bas, ana vokal, davul, gitar ve piyanonun notaları, şarkının
   tonu, temposu ve ölçüsü; MIDI, MusicXML, bas ve gitar tabı. Akorlar ölçü ölçü, ayrıntılı (Lasus4, Sol7, Rem/Fa) ya da
-  sade (majör, minör, 5'li) adlarıyla gösterilir ve oynatmayla birlikte izlenir
+  sade (majör, minör, 5'li) adlarıyla gösterilir ve oynatmayla birlikte izlenir. Yanlış bulunan
+  tempo, ölçü, ölçü başı ve ton elle verilebilir; akorlar tek tek değiştirilebilir, bölünebilir
+  ya da silinebilir ve düzeltme bütün nota dosyalarına yazılır
 - **Dışa aktarma:** ayrı dosyalar (ZIP), tek çok kanallı dosya ya da mikserdeki
   düzeylerle tek miks; 16 / 24 bit ya da 32 bit kayan nokta
 
@@ -135,6 +137,7 @@ stemlab separate sarki.mp3 -o cikti --preset balanced --split-drums --format wav
 stemlab separate sarki.mp3 -o cikti --auto            # vokali ve diğer kanalını kendiliğinden böl (davul için --split-drums)
 stemlab separate sarki.mp3 -o cikti --pitch -2        # 2 yarım ton pes; davullar değişmez
 stemlab transcribe cikti -o notalar                   # ayrılmış kanallardan nota ve akor
+stemlab transcribe cikti -o notalar --tempo half --beats-per-bar 3 --bar-shift 1 --key Dm  # elle
 stemlab serve            # web arayüzü: http://127.0.0.1:8000
 stemlab presets
 ```

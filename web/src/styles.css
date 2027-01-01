@@ -212,6 +212,20 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--ink); width: 1
 .notes-facts dt { color: var(--dim); }
 .notes-facts dd { margin: 0; font-size: 1.33rem; font-weight: 600; line-height: 1.25; }
 .notes-facts small { display: block; margin-top: 3px; font-weight: 400; line-height: 1.35; }
+.fix > summary { width: fit-content; cursor: pointer; font-weight: 500; }
+.fix > form { display: grid; gap: 12px; margin-top: 10px; }
+.fix-fields, .chord-fields { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 12px 22px; }
+.fix-field, .chord-fields label { display: grid; gap: 4px; color: var(--dim); font-size: 0.93rem; }
+.fix select, .fix input, .chord-editor select { height: 34px; padding: 0 8px; border: 1px solid var(--edge); border-radius: 4px; background: var(--bg); color: var(--ink); font-size: 1rem; }
+.fix-tempo { display: flex; gap: 4px; }
+.fix-tempo input { width: 74px; text-align: center; }
+.fix-tempo input[aria-invalid="true"] { border-color: var(--mute); }
+.fix-tempo .button, .chord-editor .button { min-height: 34px; }
+.fix .stepper { color: var(--ink); }
+.fix .stepper button { height: 32px; }
+.fix .stepper output { display: grid; place-items: center; min-width: 98px; border-inline: 1px solid var(--line); font-size: 1rem; }
+.fix-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
+.fix-actions p { flex: 1 1 320px; }
 .notes-columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px 40px; align-items: start; }
 .notes-columns > section, .notes-tab { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .note-files li { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; min-height: 44px; padding: 5px 0; border-top: 1px solid var(--line); }
@@ -248,6 +262,12 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--ink); width: 1
 .chord-now dd { margin: 0; color: var(--dim); font-size: 1.6rem; font-weight: 600; line-height: 1.2; }
 .chord-now div:first-child dd { min-width: 5.2em; color: var(--ink); font-size: 2.9rem; line-height: 1.05; }
 .chord-now sup, .chord-cells sup { margin-left: 1px; font-size: 0.65em; font-weight: 400; line-height: 0; opacity: 0.75; }
+.chord-editor { display: grid; gap: 10px; justify-items: start; padding: 12px 14px; border: 1px solid var(--edge); border-radius: var(--radius); }
+.chord-editor form { display: grid; gap: 12px; }
+.chord-editor-name { margin-right: 6px; font-size: 1.6rem; line-height: 1; }
+.chord-fields { align-items: flex-end; gap: 10px 14px; }
+.chord-fields .buttons, .chord-cut { display: flex; gap: 6px; }
+.chord-editor select:disabled { opacity: 0.5; }
 .chord-scroll { position: relative; max-height: min(52dvh, 460px); overflow: hidden auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
 .chord-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; margin: 0; padding: 0; list-style: none; }
 .chord-bar { min-width: 0; padding: 4px 9px 9px; border: 1px solid var(--line); border-radius: 3px; background: var(--bg); }
@@ -257,10 +277,14 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--ink); width: 1
 .chord-cells > span { min-width: 0; font-size: 1.2rem; font-weight: 600; line-height: 1.3; white-space: nowrap; }
 .chord-bar:is([data-cells="3"], [data-cells="4"]) .chord-cells > span { font-size: 0.95rem; line-height: 1.65; }
 .chord-cells > span[data-held] { color: var(--dim); font-weight: 400; opacity: 0.75; }
-.chord-scroll .chord-bar { cursor: pointer; }
-.chord-scroll .chord-bar:hover { border-color: var(--edge); }
+.chord-cells > span[data-edited] { text-decoration: underline dotted 2px; text-underline-offset: 4px; }
+.chord-cells button { width: 100%; padding: 3px 4px; border: 1px solid transparent; border-radius: 3px; background: var(--raised); font-weight: inherit; text-align: left; text-decoration: inherit; cursor: pointer; }
+.chord-cells button:hover { border-color: var(--edge); }
+.chord-cells button[aria-pressed="true"] { border-color: var(--ink); background: var(--ink); color: var(--bg); }
+.chord-scroll .chord-bar:not(:has(button)) { cursor: pointer; }
+.chord-scroll .chord-bar:not(:has(button)):hover { border-color: var(--edge); }
 .chord-scroll .chord-bar[data-playing] { border-color: var(--ink); background: var(--raised); }
-.chord-cells > span[data-playing] { justify-self: start; margin: 0 -5px; padding: 0 5px; border-radius: 3px; background: var(--ink); color: var(--bg); opacity: 1; }
+.chord-cells > span[data-playing]:not(:has(button)) { justify-self: start; margin: 0 -5px; padding: 0 5px; border-radius: 3px; background: var(--ink); color: var(--bg); opacity: 1; }
 .printout { display: none; }
 
 .desk { --pos: 0; flex: 1; padding-bottom: 24px; }

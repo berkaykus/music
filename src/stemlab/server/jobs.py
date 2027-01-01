@@ -137,6 +137,15 @@ class JobManager:
         with self._lock:
             return bool(self._queue) or self._current is not None
 
+    def is_separating(self) -> bool:
+        """Sırada ya da işlenmekte olan ayırma var mı. ``is_busy``'den farkı: biten işin kaydı
+        diske yazılırken de yanlıştır; iş o sırada artık çekirdek kullanmaz."""
+        with self._lock:
+            current = self._current
+            return bool(self._queue) or (
+                current is not None and current.record.status not in TERMINAL
+            )
+
     def snapshot(self, entry: JobEntry) -> Job:
         with self._lock:
             position = self._queue.index(entry) + 1 if entry in self._queue else 0

@@ -4,16 +4,27 @@ from __future__ import annotations
 
 import itertools
 import threading
+from dataclasses import replace
 
 import numpy as np
 import pytest
 from chord_cases import RATE, accompaniment, grid, late_changes, recall, sequence
 
-from stemlab.transcribe import Chord, Note, SongInfo, chordnet, transcribe_chords
+from stemlab.transcribe import (
+    Chord,
+    KeyGuess,
+    Note,
+    SongInfo,
+    Transcription,
+    chordnet,
+    saved,
+    transcribe_chords,
+)
 from stemlab.transcribe.chordchart import bars_of, chord_chart, chord_notes, frequent_progression
 from stemlab.transcribe.chordnet import FRAME_SECONDS, SIZE, VOCABULARY, chord_posterior
-from stemlab.transcribe.chords import QUALITIES
+from stemlab.transcribe.chords import QUALITIES, ChordEdit, edit_chords, keep_edits
 from stemlab.transcribe.polyphonic import ModelUnavailable
+from stemlab.transcribe.song import Overrides
 from stemlab.types import JobCancelled
 
 librosa = pytest.importorskip("librosa")
@@ -360,3 +371,70 @@ def test_chord_notes_spell_the_chord():
     assert [n.pitch for n in notes] == [57, 61, 64, 67, 37]
     assert {(n.step, n.steps) for n in notes} == {(16, 8)}
     assert all(isinstance(n.note, Note) for n in notes)
+
+
+# -- elle düzeltme ------------------------------------------------------------------------
+
+
+def hand_info(**options) -> SongInfo:
+    return SongInfo(120.0, tuple(k / 2 for k in range(17)), **options)
+
+
+def spans(chords) -> list[tuple]:
+    return [(c.beat, c.beats, c.root, c.quality, c.edited) for c in chords]
+
+
+def test_edited_chords_replace_only_what_changed():
+    info = hand_info(tonic=9, mode="minor", downbeat=1)
+    first = Chord(0, 2, 9, "min", "m7", 7, 0.8, 0.3, 0.9, 0, 4)
+    found = [first, Chord(2, 7.9, None, beat=4, beats=12, measure=1, beat_in_measure=3)]
+    same = edit_chords(found, [ChordEdit(4, 9, "m7", 7), ChordEdit(12, None)], info)
+    assert same == found
+    edits = [ChordEdit(4, 9, "m7", 7), ChordEdit(2, 2, "sus4", 2), ChordEdit(10, 2, "sus4")]
+    chords = edit_chords(found, edits, info)
+    assert chords[0] == first and not chords[0].sure
+    assert spans(chords)[1:] == [(4, 2, 2, "sus4", True), (6, 10, 2, "sus4", True)]
+    assert [c.base for c in chords[1:]] == ["min", "min"]  # La minörde Re: üçlüsü Fa
+    assert chords[1].sure and chords[1].bass is None  # kökle aynı bas yazılmaz
+    assert (chords[2].start, chords[2].end, chords[2].measure) == (3.0, 7.9, 2)
+    for wrong in (
+        [ChordEdit(16, 3, "maj13")],
+        [ChordEdit(15, None)],
+        [ChordEdit(16, 0, "maj", 12)],
+    ):
+        with pytest.raises(ValueError):
+            edit_chords(found, wrong, info)
+
+
+def test_edits_stay_in_place_in_a_new_result():
+    info = hand_info()
+    old = [Chord(0, 2, 0, "maj", "maj", beat=0, beats=4),
+           Chord(2, 4, 5, "maj", "maj", beat=4, beats=4, edited=True),
+           Chord(4, 8, 7, "maj", "maj", beat=8, beats=8)]  # fmt: skip
+    new = [
+        Chord(0, 3, 9, "min", "min", beat=0, beats=6),
+        Chord(3, 8, 2, "min", "min", beat=6, beats=10),
+    ]
+    kept = keep_edits(new, old, info)
+    assert spans(kept) == [(0, 4, 9, "min", False), (4, 4, 5, "maj", True), (8, 8, 2, "min", False)]
+    assert [(c.start, c.end) for c in kept] == [(0, 2), (2, 4), (4, 8)]
+
+
+def test_saved_result_reads_back(tmp_path):
+    guess = KeyGuess(0, "major", 0.5)
+    info = hand_info(tonic=4, alternatives=(guess,), tuning_cents=3.5)
+    notes = {"bas": [Note(0.1, 0.2, 40, 80, 0.7)], "gitar": []}
+    chord = Chord(0, 8, 4, "maj", "7", 8, 0.5, 0.6, 0.7, 0, 16, edited=True)
+    result = Transcription(
+        info, {"bas": notes["bas"]}, chords=[chord], chord_method="x", notices=["uyarı"],
+        overrides=Overrides("half", 3, 1, (4, "major")), detected=hand_info(),
+    )  # fmt: skip
+    path = tmp_path / "kaynak.json"
+    saved.save(path, saved.Saved(result, [replace(chord, edited=False)], "şarkı"), notes)
+    back = saved.load(path)
+    assert back.result == replace(result, raw=notes)
+    assert (back.song, back.found) == ("şarkı", [replace(chord, edited=False)])
+    for broken in ("{", "[]", '{"format": 1}', '{"format": 99}'):
+        path.write_text(broken, "utf-8")
+        with pytest.raises(ValueError):
+            saved.load(path)

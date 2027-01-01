@@ -60,7 +60,7 @@ export function Score(props: {
         if (!closed) setFailed(true);
       });
     return () => void (closed = true);
-  }, [job.id, file]);
+  }, [job.id, file, summary]); // edited chords: the same name, another content
 
   useLayoutEffect(() => {
     const element = page.current!;

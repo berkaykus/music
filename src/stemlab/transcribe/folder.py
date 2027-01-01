@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Protocol
 
@@ -33,7 +33,7 @@ from .musicxml import write_musicxml
 from .piano import split_hands
 from .polyphonic import ModelUnavailable, transcribe_guitar, transcribe_piano
 from .signal import is_silent
-from .song import analyze_song
+from .song import AUTOMATIC, Overrides, hear_song
 from .types import Note, QuantizedNote, SongInfo
 
 SUFFIXES = (".wav", ".flac")
@@ -72,6 +72,8 @@ class _Settings:
     fewer_notes: bool = False
     threads: Callable[[], int] | None = None
     cancel: threading.Event | None = None
+    overrides: Overrides = AUTOMATIC
+    known: Mapping[str, list[Note]] = field(default_factory=dict)  # önceden çıkarılmış notalar
 
 
 @dataclass
@@ -83,6 +85,10 @@ class Transcription:
     summary: str = ""
     chords: list[Chord] = field(default_factory=list)
     chord_method: str = ""  # akorların neyle bulunduğu; akor aranmadıysa boş
+    overrides: Overrides = AUTOMATIC
+    detected: SongInfo | None = None  # elle verilen değerler olmasaydı
+    notices: list[str] = field(default_factory=list)  # uyarıların sesten gelen bölümü
+    raw: dict[str, list[Note]] = field(default_factory=dict)  # boş çıkan bölümler de
 
 
 def find_songs(folder: Path) -> dict[str, dict[str, Path]]:
@@ -107,12 +113,14 @@ def transcribe_folder(
     piano: bool = True,
     fewer_notes: bool = False,
     chord_model: bool = True,
+    overrides: Overrides = AUTOMATIC,
 ) -> dict[str, Transcription]:
     """Klasördeki her şarkının notalarını ``out_dir`` içine yazar.
 
     ``guitar`` ve ``piano`` kanal varsa çıkarılır; ağır çalışırlar ve ilk kullanımda model
     indirirler. ``fewer_notes`` bu ikisinde kuşkulu notaları eler. ``chord_model=False`` hazır
     akor ağını kullanmaz (o da ilk kullanımda iner; inemezse akorlar yine yazılır).
+    ``overrides``: elle verilen tempo, ölçü ve ton; klasördeki bütün şarkılara uygulanır.
     """
     if chord_names not in NAMINGS or chord_detail not in DETAILS:
         raise ValueError(f"Bilinmeyen akor yazımı: {chord_names}, {chord_detail}")
@@ -123,7 +131,8 @@ def transcribe_folder(
         raise ValueError(f"Klasörde '<şarkı> - <kanal>.wav/.flac' adlı kanal dosyası yok: {folder}")
     out_dir.mkdir(parents=True, exist_ok=True)
     settings = _Settings(
-        grid, raw_timing, chord_names, chord_detail, chord_model, guitar, piano, fewer_notes
+        grid, raw_timing, chord_names, chord_detail, chord_model, guitar, piano, fewer_notes,
+        overrides=overrides,
     )  # fmt: skip
     return {
         song: _transcribe_song(song, stems, out_dir, settings, progress)
@@ -140,16 +149,30 @@ def transcribe_stems(
     piano: bool = True,
     threads: Callable[[], int] | None = None,
     cancel: threading.Event | None = None,
+    overrides: Overrides = AUTOMATIC,
+    known: Mapping[str, list[Note]] | None = None,
 ) -> Transcription:
     """``transcribe_folder``'ın tek şarkılık hâli: kanal dosyaları ``{kanal: yol}`` verilir.
 
     ``threads`` akor modelinden ve gitar ile piyanoda her pencereden önce sorulur: kullanılacak
     çekirdek sayısı. ``cancel`` gitar ve piyanoyu, bir de model indirmeyi hemen durdurur
-    (``JobCancelled``).
+    (``JobCancelled``). ``known``: aynı kanalların önceki sonucundaki ``Transcription.raw``;
+    tempoya ve tona bağlı olmadıkları için bu bölümlerin notaları sesten yeniden çıkarılmaz.
     """
     out_dir.mkdir(parents=True, exist_ok=True)
-    settings = _Settings(guitar=guitar, piano=piano, threads=threads, cancel=cancel)
+    settings = _Settings(
+        guitar=guitar, piano=piano, threads=threads, cancel=cancel, overrides=overrides,
+        known=known or {},
+    )  # fmt: skip
     return _transcribe_song(song, stems, out_dir, settings, progress)
+
+
+def rewrite(result: Transcription, song: str, out_dir: Path, chords: list[Chord]) -> Transcription:
+    """Sonucu ``chords`` ile yeniden yazar; ses incelenmez, ``transcribe_stems`` ayarları geçer."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    again = replace(result, chords=chords, warnings=list(result.notices), files=[])
+    _write(again, song, out_dir, _Settings())
+    return again
 
 
 def _transcribe_song(
@@ -176,18 +199,28 @@ def _transcribe_song(
 
     bass = loader.read("bass") if usable("bass") else None
     beating = drums is not None and _loudness(drums) > reference + _WEAK_DRUMS_DB
-    info = analyze_song(
+    heard = hear_song(
         harmonic if tonal else drums,
         loader.rate,
         drums=drums if beating else None,
         bass=bass,
     )
-    del harmonic, drums, present
+    detected = info = heard.info()
+    if settings.overrides != AUTOMATIC:
+        info = heard.info(settings.overrides)
+    del harmonic, drums, present, heard
 
     notes: dict[str, list[Note]] = {}
+
+    def ready(part: str) -> bool:
+        if part in settings.known:
+            notes[part] = list(settings.known[part])
+        return part in settings.known
+
     if bass is not None:
-        progress(f"{song}: bas")
-        notes["bas"] = transcribe_bass(bass, loader.rate, info.tuning_cents)
+        if not ready("bas"):
+            progress(f"{song}: bas")
+            notes["bas"] = transcribe_bass(bass, loader.rate, info.tuning_cents)
     elif "bass" in stems:
         warnings.append("Bas kanalı boş ya da yalnız sızıntı; bas notası yazılmadı.")
 
@@ -211,8 +244,9 @@ def _transcribe_song(
 
     voice = next((name for name in ("lead_vocals", "vocals") if usable(name)), None)
     if voice:
-        progress(f"{song}: vokal")
-        notes["vokal"] = transcribe_melody(loader.read(voice), loader.rate, info.tuning_cents)
+        if not ready("vokal"):
+            progress(f"{song}: vokal")
+            notes["vokal"] = transcribe_melody(loader.read(voice), loader.rate, info.tuning_cents)
         if voice == "vocals":
             warnings.append(
                 "Ana vokal kanalı yok; bütün vokal kullanıldı, geri vokaller notaya karışabilir."
@@ -223,15 +257,16 @@ def _transcribe_song(
     pieces = [name for name in PIECES if name in stems]
     if pieces:
         used = [name for name in pieces if _piece_plays(loader.read(name), reference)]
-        if used:
+        if used and not ready("davul"):
             progress(f"{song}: davul")
             notes["davul"] = []
             for name in used:  # bellekte tek kanal dursun
                 notes["davul"] += transcribe_drums({name: loader.read(name)}, loader.rate)
             notes["davul"].sort(key=lambda n: (n.start, n.pitch))
     elif usable("drums"):
-        progress(f"{song}: davul (parçalarına ayrılmamış)")
-        notes["davul"] = transcribe_drum_mix(loader.read("drums"), loader.rate)
+        if not ready("davul"):
+            progress(f"{song}: davul (parçalarına ayrılmamış)")
+            notes["davul"] = transcribe_drum_mix(loader.read("drums"), loader.rate)
         warnings.append(
             "Davul parçalarına ayrılmamış; kick, trampet ve hi-hat yalnız frekans aralığından "
             "tahmin edildi. Daha doğru sonuç için ayırmayı --split-drums ile yapın."
@@ -246,9 +281,10 @@ def _transcribe_song(
         if not getattr(settings, stem) or not usable(stem):
             continue
         try:
-            notes[part] = _polyphonic(
-                part, song, loader.read(stem), loader.rate, info, settings, progress
-            )
+            if not ready(part):
+                notes[part] = _polyphonic(
+                    part, song, loader.read(stem), loader.rate, info, settings, progress
+                )
         except ModelUnavailable as exc:  # öbür kanalların notaları yitirilmesin
             warnings.append(f"{part.capitalize()} notası yazılmadı. {exc}")
             continue
@@ -259,10 +295,13 @@ def _transcribe_song(
                 f"{part.capitalize()} kanalı çok kısık ({level:.0f} dBFS); notaları az güvenilirdir, "
                 "bir bölümü diğer enstrümanların sızıntısı olabilir."
             )
-    notes = {name: found for name, found in notes.items() if found}
+    raw, notes = notes, {name: found for name, found in notes.items() if found}
     if not notes:
         warnings.append("Nota çıkarılabilecek kanal bulunamadı.")
-    result = Transcription(info, notes, warnings, chords=chords, chord_method=chord_method)
+    result = Transcription(
+        info, notes, warnings, chords=chords, chord_method=chord_method,
+        overrides=settings.overrides, detected=detected, notices=list(warnings), raw=raw,
+    )  # fmt: skip
     _write(result, song, out_dir, settings)
     return result
 
@@ -474,7 +513,7 @@ def _third_balance(info: SongInfo, notes: dict[str, list[Note]]) -> tuple[float,
 
 def _doubts(result: Transcription, written, grid: int) -> list[str]:
     """Sonucun nerede tahmin olduğunu düz dille söyler."""
-    info, notes = result.info, result.notes
+    info, notes, given = result.info, result.notes, result.overrides
     out = []
     if info.key_confidence < 0.4 and info.alternatives:
         out.append(
@@ -482,7 +521,7 @@ def _doubts(result: Transcription, written, grid: int) -> list[str]:
         )
     minor, major = _third_balance(info, notes)
     against, other = (major, minor) if info.mode == "minor" else (minor, major)
-    if against > 1.5 * other and against > 2:
+    if given.key is None and against > 1.5 * other and against > 2:
         out.append(
             "Bas ve vokal notalarındaki üçlü derece, bulunan majör/minör türüyle çelişiyor; "
             "aynı ses üzerindeki diğer tür de olası."
@@ -496,14 +535,19 @@ def _doubts(result: Transcription, written, grid: int) -> list[str]:
         out.append(
             "Tempo sabit değil; vuruşlar kayıttan izlendi. Nota yazımında ortalama tempo yazılıdır."
         )
-    out.append(
-        f"{info.beats_per_bar}/4 ölçü ve ölçü başının yeri "
-        + (
-            "bir tahmindir; belirgin bir düzen bulunamadı."
-            if info.meter_is_guess
-            else "akor değişimleri ile vuruş düzeninden çıkarıldı; yalnız 3/4 ile 4/4 denendi."
+    meter = f"{info.beats_per_bar}/4 ölçü ve ölçü başının yeri "
+    if given.beats_per_bar is not None:
+        meter = f"{info.beats_per_bar}/4 ölçü elle verildi; ölçü başının yeri "
+    if not given.bar_shift:
+        out.append(
+            meter
+            + (
+                "bir tahmindir; belirgin bir düzen bulunamadı."
+                if info.meter_is_guess
+                else "akor değişimleri ile vuruş düzeninden çıkarıldı"
+                + ("." if given.beats_per_bar else "; yalnız 3/4 ile 4/4 denendi.")
+            )
         )
-    )
     timed = notes.get("davul") or notes.get("bas") or []
     if swings(timed, info):
         out.append(
@@ -583,13 +627,23 @@ def _summary(song: str, result: Transcription, written, chord_names: str) -> str
     info, notes = result.info, result.notes
     others = ", ".join(f"{k.name} ({k.score:.2f})" for k in info.alternatives[:3])
     start = max(0.0, info.beats[info.downbeat])
+    given, found = result.overrides, result.detected or info
+
+    def by_hand(value: object, before: str) -> str:
+        return f" (elle verildi; bulunan: {before})" if value else ""
+
+    guess = " (tahmin)" if info.meter_is_guess and not given.beats_per_bar else ""
     lines = [
         song,
-        f"Ton            : {info.key} (puan {info.key_score:.2f})",
+        f"Ton            : {info.key} (puan {info.key_score:.2f})" + by_hand(given.key, found.key),
         f"Diğer adaylar  : {others}",
-        f"Tempo          : {info.tempo:.1f} vuruş/dk" + ("" if info.steady else " (ortalama)"),
-        f"Ölçü           : {info.beats_per_bar}/4" + (" (tahmin)" if info.meter_is_guess else ""),
-        f"İlk ölçü başı  : {start:.2f} sn",
+        f"Tempo          : {info.tempo:.1f} vuruş/dk"
+        + ("" if info.steady else " (ortalama)")
+        + by_hand(given.tempo, f"{found.tempo:.1f}"),
+        f"Ölçü           : {info.beats_per_bar}/4{guess}"
+        + by_hand(given.beats_per_bar, f"{found.beats_per_bar}/4"),
+        f"İlk ölçü başı  : {start:.2f} sn"
+        + (f" ({given.bar_shift:+d} vuruş elle kaydırıldı)" if given.bar_shift else ""),
         f"Akort          : La = {info.reference_hz:.1f} Hz ({info.tuning_cents:+.0f} sent)",
     ]
     for name, found in notes.items():
@@ -609,6 +663,8 @@ def _summary(song: str, result: Transcription, written, chord_names: str) -> str
         total = durations(result.chords, info, chord_names)
         text = ", ".join(f"{name} {seconds:.0f} sn" for name, seconds in total if seconds >= 0.5)
         lines.append(f"{'Akorlar':<15}: {text}")
-        lines.append(f"{'Akor yöntemi':<15}: {result.chord_method}")
+        edited = sum(chord.edited for chord in result.chords)
+        by = f"; {edited} akor elle düzeltildi" if edited else ""
+        lines.append(f"{'Akor yöntemi':<15}: {result.chord_method}{by}")
     lines += [f"Not: {message}" for message in result.warnings]
     return "\n".join(lines)

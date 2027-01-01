@@ -132,6 +132,16 @@ def test_transcribe(tmp_path, capsys):
     chords = re.sub(r" \d+ sn", "", chords)  # süreler akor adı sanılmasın
     assert chords and not re.search(r"sus|dim|aug|add|[679]|La|Re|Mi", chords), chart
     assert "akor modeli kapalı" in (tmp_path / "sade" / "şarkı - bilgi.txt").read_text("utf-8")
+    by_hand = ["--tempo", "half", "--beats-per-bar", "3", "--bar-shift", "-1", "--key", "Mim"]
+    assert cli.main([*command[:3], str(tmp_path / "elle"), *by_hand, "--no-chord-model"]) == 0
+    info = (tmp_path / "elle" / "şarkı - bilgi.txt").read_text("utf-8")
+    assert "Mi minör" in info and "(elle verildi; bulunan: La " in info
+    assert "3/4 (elle verildi" in info and "(-1 vuruş elle kaydırıldı)" in info
+    for wrong in (["--tempo", "hızlı"], ["--tempo", "5"], ["--key", "X"], ["--beats-per-bar", "5"]):
+        try:
+            assert cli.main([*command, *wrong]) == 1
+        except SystemExit as exc:
+            assert exc.code == 2
     assert cli.main(["transcribe", str(tmp_path / "yok"), "-o", str(out)]) == 1
     assert "Klasör bulunamadı" in capsys.readouterr().err
 

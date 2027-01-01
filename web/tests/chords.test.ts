@@ -1,12 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { notesSummary } from "../mock/notes.ts";
-import type { Chord } from "../src/api/types";
-import { chordBars, loadChordView, saveChordView, shownChords, solfege, type ShownChord } from "../src/lib/chords";
+import type { Chord, ChordEdit } from "../src/api/types";
+import {
+  QUALITIES, chordBars, chordEdits, loadChordView, noteNames, placeOf, sameChord, saveChordView, shownChords, solfege, splitChord, withChord, withoutChord, type ShownChord,
+} from "../src/lib/chords";
 
 const chord = (name: string, simple: string, at: number, beats: number, patch: Partial<Chord> = {}): Chord => ({
   start: at / 2, end: (at + beats) / 2, measure: Math.floor(at / 4), beat: at % 4, beats,
   name_tr: name, name_en: `en ${name}`, degree: `d ${simple}`, simple_tr: simple, simple_en: `en ${simple}`, simple_degree: `d ${simple}`,
-  confidence: 1, detail_confidence: 1, sure: true, ...patch,
+  confidence: 1, detail_confidence: 1, sure: true, root: 0, quality: "maj", bass: null, edited: false, ...patch,
 });
 const SONG = [chord("Rem", "Rem", 0, 4), chord("Rem7", "Rem", 4, 2, { sure: false }), chord("Lasus4", "La", 6, 1), chord("La", "La", 7, 5)];
 const names = (shown: ShownChord[]) => shown.map((c) => [c.name, c.start, c.measure, c.beat, c.beats, c.doubtful]);
@@ -41,7 +43,7 @@ describe("bars", () => {
   });
 
   it("gives an incomplete first measure the number 0 and its own length", () => {
-    const shown = [{ start: 0, name: "Rem", doubtful: false, measure: 0, beat: 0, beats: 4 }];
+    const shown = [{ start: 0, name: "Rem", doubtful: false, edited: false, measure: 0, beat: 0, beats: 4 }];
     const bars = chordBars(shown, { meter: "3/4", pickup_beats: 1, measure_starts: [0, 0.5] });
     expect(bars.map((b) => [b.number, b.beats, b.cells.map((c) => c.beats)])).toEqual([[0, 1, [1]], [1, 3, [3]]]);
   });
@@ -53,6 +55,46 @@ describe("bars", () => {
       expect(bars).toHaveLength(summary.measure_starts.length);
       for (const bar of bars) expect(bar.cells.reduce((at, c) => (expect(c.beat).toBe(at), at + c.beats), 0)).toBe(4);
     }
+  });
+});
+
+describe("editing", () => {
+  const edit = (root: number | null, beats: number, quality = "maj", bass: number | null = null): ChordEdit => ({ beats, root, quality, bass });
+  const song = [edit(0, 4), edit(5, 3, "7", 9), edit(null, 1, "N")];
+
+  it("changes, removes and splits without changing the length", () => {
+    expect(withChord(song, 1, edit(7, 3))).toEqual([song[0], edit(7, 3), song[2]]);
+    expect(withoutChord(song, 1)).toEqual([edit(0, 7), song[2]]);
+    expect(withoutChord(song, 0)).toEqual([edit(5, 7, "7", 9), song[2]]);
+    expect(splitChord(song, 1, 1)).toEqual([song[0], edit(5, 1, "7", 9), edit(5, 2, "7", 9), song[2]]);
+  });
+
+  it("knows when nothing was changed", () => {
+    expect(sameChord(edit(5, 1, "7", 5), edit(5, 2, "7"))).toBe(true);
+    expect(sameChord(edit(5, 1, "7", 9), edit(5, 1, "7"))).toBe(false);
+    expect(sameChord(edit(null, 1, "N"), edit(null, 1, "maj"))).toBe(true);
+  });
+
+  it("shows neighbours of the same name one by one, and what was edited", () => {
+    const chords = [chord("Do", "Do", 0, 2), chord("Do", "Do", 2, 2, { edited: true })];
+    const view = { naming: "tr", detailed: true } as const;
+    expect(shownChords(chords, view, true).map((c) => [c.beats, c.edited])).toEqual([[2, false], [2, true]]);
+    expect(shownChords(chords, view).map((c) => [c.beats, c.edited])).toEqual([[4, true]]);
+    expect(chordEdits(chords)).toEqual([edit(0, 2), edit(0, 2)]);
+  });
+
+  it("names the beat of a cut across bar lines", () => {
+    const place = { meter: "3/4", pickup_beats: 2 };
+    expect([0, 1, 2, 5].map((after) => placeOf({ measure: 0, beat: 0 }, after, place))).toEqual([
+      { measure: 0, beat: 1 }, { measure: 0, beat: 2 }, { measure: 1, beat: 1 }, { measure: 2, beat: 1 },
+    ]);
+    expect(placeOf({ measure: 1, beat: 3 }, 1, { meter: "4/4", pickup_beats: 0 })).toEqual({ measure: 3, beat: 1 });
+  });
+
+  it("offers every note and quality once", () => {
+    expect(noteNames("degree")).toEqual(noteNames("tr"));
+    expect([noteNames("tr")[1], noteNames("tr")[7], noteNames("en")[10]]).toEqual(["Do# / Reb", "Sol", "A# / Bb"]);
+    expect(new Set(QUALITIES.map(([q]) => q)).size).toBe(20);
   });
 });
 

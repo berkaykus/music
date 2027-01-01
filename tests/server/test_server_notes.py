@@ -17,6 +17,7 @@ from test_server_desktop import FakeBridge
 from stemlab.server import notes
 from stemlab.server.app import create_app
 from stemlab.transcribe import Chord, KeyGuess, Note, SongInfo, Transcription
+from stemlab.transcribe.folder import rewrite
 
 CLI_WARNING = "Davul bölünmemiş. Daha doğru sonuç için ayırmayı --split-drums ile yapın."
 
@@ -138,6 +139,7 @@ def test_summary(client, fake):
         "name_tr": "Lasus4", "name_en": "Asus4", "degree": "Vsus4",
         "simple_tr": "La", "simple_en": "A", "simple_degree": "V*",
         "confidence": 0.8, "detail_confidence": 0.3, "sure": False,
+        "root": 9, "quality": "sus4", "bass": None, "edited": False,
     }  # fmt: skip
     assert [(c["name_tr"], c["simple_tr"]) for c in chords] == [
         ("Rem/Fa", "Rem"), ("Lasus4", "La"), ("N", "N"),
@@ -157,6 +159,10 @@ def test_summary(client, fake):
         "measure_starts": [0.0],
         "pickup_beats": 0,
         "tuning_cents": 10.0,
+        "overrides": {"tempo": None, "beats_per_bar": None, "bar_shift": 0, "key": None},
+        "detected": None,
+        "correctable": True,
+        "edits_dropped": False,
         "parts": [
             {"name": "bas", "count": 3},
             {"name": "vokal", "count": 0},
@@ -423,3 +429,186 @@ def test_guitar_and_piano_are_optional(client, fake):
     assert not fake.options["guitar"] and fake.options["piano"]
     assert fake.options["threads"]() >= 1
     assert client.post(url(job), json={"guitar": "belki"}).status_code == 422
+
+
+# -- elle düzeltme ------------------------------------------------------------------------
+
+
+@pytest.fixture
+def written(monkeypatch):
+    """Ses incelemeyen ama dosyaları gerçekten yazan motor; tempo isteğine uyar."""
+    calls = []
+
+    def transcribe(song, stems, out_dir, progress, overrides, known, **options):
+        calls.append({"overrides": overrides, "known": set(known), **options})
+        step = {"half": 1.0, "double": 0.25}.get(overrides.tempo, 0.5)
+        meter = overrides.beats_per_bar or 4
+        tonic, mode = overrides.key or (2, "minor")
+        place = {"downbeat": overrides.bar_shift % meter, "beats_per_bar": meter}
+        beats = tuple(k * step for k in range(round(8 / step) + 1))
+        info = SongInfo(60 / step, beats, tonic=tonic, mode=mode, **place)
+        size = (len(beats) - 1) // 2
+        chords = [
+            Chord(0, 4, 2, "min", "min", None, 0.9, 0.9, 0.9, 0, size),
+            Chord(4, 8, 9, "maj", "maj", None, 0.9, 0.9, 0.9, size, size, size // 4),
+        ]
+        notes = {
+            "bas": [Note(k / 2, 0.4, 38) for k in range(16)],
+            "gitar": [Note(k, 0.9, 50 + p) for k in range(8) for p in (0, 7)],
+            "davul": [Note(k / 2, 0.1, 36) for k in range(16)],
+        }
+        plain = SongInfo(120.0, tuple(k / 2 for k in range(17)), tonic=2, mode="minor")
+        result = Transcription(
+            info, notes, chord_method="deneme", overrides=overrides, detected=plain, raw=notes
+        )
+        return rewrite(result, song, out_dir, chords)
+
+    monkeypatch.setattr(notes, "transcribe_stems", transcribe)
+    monkeypatch.setattr(notes.importlib.util, "find_spec", lambda name: name)
+    return calls
+
+
+def run(client, job, **options) -> dict:
+    start(client, job, options)
+    found = settled(client, job)
+    assert found["state"] == "ready", found
+    return found["summary"]
+
+
+def correct(client, job, chords) -> dict:
+    response = client.put(url(job, "/chords"), json={"chords": chords})
+    assert response.status_code == 200, response.text
+    return response.json()["summary"]
+
+
+def names(summary) -> list[tuple]:
+    return [(c["name_tr"], c["measure"], c["beat"], c["beats"], c["edited"])
+            for c in summary["chords"]]  # fmt: skip
+
+
+RE, LA = {"beats": 8, "root": 2, "quality": "min"}, {"beats": 8, "root": 9, "quality": "maj"}
+SOL = {"beats": 3, "root": 7, "quality": "m7", "bass": 10}
+
+
+def test_chords_are_corrected_in_every_file(client, written, data_dir):
+    job = done_job(client)
+    before = run(client, job)
+    assert before["correctable"] and names(before) == [
+        ("Rem", 0, 0, 8, False), ("La", 2, 0, 8, False),
+    ]  # fmt: skip
+
+    def texts(summary) -> dict[str, bytes]:
+        return {f["name"].removeprefix("şarkı - "): client.get(url(job, f"/files/{f['name']}"))
+                .content for f in summary["files"]}  # fmt: skip
+
+    untouched = texts(before)
+    summary = correct(client, job, [{**RE, "beats": 5}, SOL, LA])
+    assert names(summary) == [
+        ("Rem", 0, 0, 5, True), ("Solm7/Sib", 1, 1, 3, True), ("La", 2, 0, 8, False),
+    ]  # fmt: skip
+    assert summary["chords"][1]["sure"] and summary["chords"][1]["start"] == 2.5
+    now = texts(summary)
+    assert now.keys() == untouched.keys()
+    for name in ("akorlar.txt", "bilgi.txt", "notalar.mid"):
+        assert b"Solm7/Sib" in now[name] and b"Solm7" not in untouched[name], name
+    assert "2 akor elle düzeltildi" in now["bilgi.txt"].decode()
+    for part in ("bas", "gitar"):
+        assert now[f"{part}.musicxml"].count(b"<harmony") == 3
+        assert untouched[f"{part}.musicxml"].count(b"<harmony") == 2
+    for name in ("bas.mid", "bas tab.txt", "gitar tab.txt", "davul.musicxml"):
+        assert now[name] == untouched[name], name
+    assert len(written) == 1  # ses yeniden incelenmedi
+    folder = data_dir / "jobs" / job["id"] / "notes"
+    wait_for(lambda: len(list(folder.iterdir())) == 1)
+    assert (
+        "kaynak.json"
+        not in zipfile.ZipFile(io.BytesIO(client.get(url(job, "/zip")).content)).namelist()
+    )
+
+    summary = correct(client, job, None)
+    assert names(summary) == names(before) and texts(summary) == untouched
+
+
+def test_wrong_corrections_change_nothing(client, written):
+    job = done_job(client)
+    assert client.put(url(job, "/chords"), json={"chords": None}).status_code == 409
+    before = run(client, job)
+    for wrong in (
+        [RE], [], [RE, {**LA, "beats": 7}], [RE, {**LA, "quality": "13"}], [RE, {**LA, "root": 12}],
+        [{**RE, "beats": 0}, LA],
+    ):  # fmt: skip
+        assert client.put(url(job, "/chords"), json={"chords": wrong}).status_code == 422, wrong
+    assert client.put(url(job, "/chords"), json={}).status_code == 422
+    assert client.get(url(job)).json()["summary"] == before
+
+
+def test_corrections_survive_a_restart(engine, data_dir, written):
+    with local_client(create_app(engine, data_dir)) as client:
+        job = done_job(client)
+        run(client, job)
+        kept = correct(client, job, [RE, {**LA, "quality": "sus4"}])
+    with local_client(create_app(engine, data_dir)) as client:
+        assert client.get(url(job)).json()["summary"] == kept
+        assert names(correct(client, job, None))[1] == ("La", 2, 0, 8, False)
+
+
+def test_result_of_an_older_version_is_not_correctable(engine, data_dir, written):
+    with local_client(create_app(engine, data_dir)) as client:
+        job = done_job(client)
+        run(client, job)
+    for path in (data_dir / "jobs" / job["id"] / "notes").glob("*/kaynak.json"):
+        path.unlink()
+    with local_client(create_app(engine, data_dir)) as client:
+        response = client.put(url(job, "/chords"), json={"chords": [RE, LA]})
+        assert response.status_code == 409 and "yeniden çıkarın" in response.json()["detail"]
+        run(client, job, reuse=True)
+        assert written[-1]["known"] == set()
+
+
+def test_overrides_reuse_the_notes(client, written):
+    job = done_job(client)
+    run(client, job)
+    asked = {"tempo": "half", "beats_per_bar": 3, "bar_shift": -1,
+             "key": {"tonic": 7, "mode": "major"}}  # fmt: skip
+    summary = run(client, job, overrides=asked, reuse=True)
+    assert written[-1]["known"] == {"bas", "gitar", "davul"}
+    assert summary["overrides"] == asked
+    assert summary["detected"] == {"key": "Re minör", "tempo": 120.0, "meter": "4/4"}
+    assert (summary["tempo"], summary["meter"], summary["pickup_beats"]) == (60.0, "3/4", 2)
+    assert summary["key"]["name"] == "Sol majör"
+    info = client.get(url(job, "/files/şarkı - bilgi.txt")).text
+    for text in ("elle verildi; bulunan: 120.0", "bulunan: 4/4", "bulunan: Re minör", "-1 vuruş"):
+        assert text in info
+    run(client, job, overrides={"tempo": 90.5})
+    assert written[-1]["known"] == set() and written[-1]["overrides"].tempo == 90.5
+    for wrong in ({"tempo": "triple"}, {"tempo": 5}, {"beats_per_bar": 5}, {"bar_shift": 9},
+                  {"key": {"tonic": 12, "mode": "major"}}):  # fmt: skip
+        assert client.post(url(job), json={"overrides": wrong}).status_code == 422, wrong
+
+
+def test_corrections_are_kept_only_while_the_beats_are(client, written):
+    job = done_job(client)
+    run(client, job)
+    edited = [RE, {**LA, "quality": "sus4"}]
+    correct(client, job, edited)
+    summary = run(client, job, overrides={"bar_shift": 1, "key": {"tonic": 9, "mode": "minor"}})
+    assert names(summary) == [("Rem", 0, 0, 8, False), ("Lasus4", 2, 3, 8, True)]
+    assert not summary["edits_dropped"]
+    assert "Lasus4" in client.get(url(job, "/files/şarkı - akorlar.txt")).text
+    assert names(correct(client, job, None))[1][0] == "La"  # özgünü de saklanır
+    for change in ({"tempo": "half"}, {"beats_per_bar": 3}):
+        run(client, job)
+        correct(client, job, edited)
+        summary = run(client, job, overrides=change, reuse=True)
+        assert summary["edits_dropped"] and not any(c["edited"] for c in summary["chords"])
+        assert not run(client, job)["edits_dropped"]
+
+
+def test_no_correction_while_running(client, fake):
+    job = done_job(client)
+    ready(client, job)
+    fake.gate.clear()
+    start(client, job)
+    assert client.put(url(job, "/chords"), json={"chords": None}).status_code == 409
+    fake.gate.set()
+    settled(client, job)

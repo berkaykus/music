@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
-import type { Job, NotePart, NotesOptions, NotesState, NotesSummary } from "../api/types";
+import type { ChordEdit, Job, NotePart, NotesOptions, NotesOverrides, NotesState, NotesSummary } from "../api/types";
 import { loadChordView, saveChordView, type ChordView } from "../lib/chords";
-import { errorText, percent } from "../lib/format";
-import { extraTime, fileRows, noteFacts, slowParts } from "../lib/notes";
+import { decimal, errorText, percent } from "../lib/format";
+import { AUTOMATIC, KEYS, extraTime, fileRows, keyValue, movesBeats, noteFacts, readKey, readTempo, sameOverrides, slowParts, tempoChoice, tempoOf } from "../lib/notes";
 import { sheetParts, zoomStep } from "../lib/score";
 import { t } from "../strings";
 import { Chords } from "./Chords";
@@ -22,6 +22,10 @@ export interface NotesControl {
   setOptions: (options: NotesOptions) => void;
   start: () => void;
   cancel: () => void;
+  /** Makes the result again with values set by hand, from the notes already found. */
+  correct: (overrides: NotesOverrides) => void;
+  /** null: back to the chords that were found. Rejects when the server refuses. */
+  editChords: (chords: ChordEdit[] | null) => Promise<void>;
 }
 
 /** Note transcription of one job, followed while it runs. */
@@ -67,8 +71,17 @@ export function useNotes(job: Job): NotesControl {
     error: error ?? (state?.state === "error" ? state.message : null),
     options,
     setOptions,
-    start: () => void send(api.startNotes(job.id, options)),
+    start: () => void send(api.startNotes(job.id, { ...options, overrides: state?.summary?.overrides })),
     cancel: () => void send(api.cancelNotes(job.id)),
+    correct: (overrides) => {
+      const written = (part: NotePart) => !!state?.summary?.parts.some((p) => p.name === part);
+      void send(api.startNotes(job.id, { guitar: written("gitar"), piano: written("piyano"), overrides, reuse: true }));
+    },
+    editChords: async (chords) => {
+      const turn = ++latest.current;
+      const found = await api.editChords(job.id, chords);
+      if (turn === latest.current) setState(found);
+    },
   };
 }
 
@@ -112,7 +125,7 @@ export function NotesPanel(props: {
       {!running && <Include job={job} notes={notes} />}
       {notes.error && <p className="error-box" role="alert">{notes.error}</p>}
       {props.shifted && <p className="muted">{t.notes.shifted}</p>}
-      {summary && !running && <Result job={job} summary={summary} saving={saving} playhead={props.playhead} onSave={onSave} />}
+      {summary && !running && <Result job={job} notes={notes} summary={summary} saving={saving} playhead={props.playhead} onSave={onSave} />}
     </section>
   );
 }
@@ -135,8 +148,8 @@ function Include({ job, notes: { options, setOptions } }: { job: Job; notes: Not
   );
 }
 
-function Result(props: { job: Job; summary: NotesSummary; saving: boolean; playhead: Playhead; onSave: (file: string) => void }) {
-  const { job, summary, saving, onSave } = props;
+function Result(props: { job: Job; notes: NotesControl; summary: NotesSummary; saving: boolean; playhead: Playhead; onSave: (file: string) => void }) {
+  const { job, notes, summary, saving, onSave } = props;
   const [view, setView] = useState(loadChordView);
   const changeView = (next: ChordView) => {
     setView(next);
@@ -155,8 +168,9 @@ function Result(props: { job: Job; summary: NotesSummary; saving: boolean; playh
           </div>
         ))}
       </dl>
+      <Fix summary={summary} busy={notes.sending} onApply={notes.correct} />
       {summary.chords.length > 0 ? (
-        <Chords job={job} summary={summary} view={view} onView={changeView} playhead={props.playhead} saving={saving} onSave={onSave} />
+        <Chords job={job} summary={summary} view={view} onView={changeView} playhead={props.playhead} saving={saving} onSave={onSave} onEdit={notes.editChords} />
       ) : (
         <p className="hint">{t.chords.missing}</p>
       )}
@@ -198,6 +212,86 @@ function Result(props: { job: Job; summary: NotesSummary; saving: boolean; playh
         )}
       </div>
     </>
+  );
+}
+
+const METERS = [3, 4, 6] as const;
+
+/** Tempo, meter, bar start and key set by hand, and the button that applies them. */
+function Fix({ summary, busy, onApply }: { summary: NotesSummary; busy: boolean; onApply: (overrides: NotesOverrides) => void }) {
+  const given = summary.overrides ?? AUTOMATIC;
+  const detected = summary.detected ?? { key: summary.key.name, tempo: summary.tempo, meter: summary.meter };
+  const [open, setOpen] = useState(!sameOverrides(given, AUTOMATIC));
+  const [form, setForm] = useState(given);
+  const [tempo, setTempo] = useState(decimal(tempoOf(given.tempo, detected.tempo)));
+  const bpm = readTempo(tempo);
+  const beats = form.beats_per_bar ?? Number.parseInt(detected.meter, 10);
+  const wanted: NotesOverrides = { ...form, tempo: bpm === null ? null : tempoChoice(bpm, detected.tempo) };
+  // A tempo kept from before is not rounded again by showing it.
+  if (bpm !== null && tempo === decimal(tempoOf(given.tempo, detected.tempo))) wanted.tempo = given.tempo;
+  const shiftBy = (step: number) => setForm({ ...form, bar_shift: form.bar_shift + step });
+  const scale = (factor: number) => {
+    const next = tempoOf(wanted.tempo, detected.tempo) * factor;
+    setTempo(decimal(tempoOf(tempoChoice(next, detected.tempo), detected.tempo)));
+  };
+  const reset = () => {
+    setForm(AUTOMATIC);
+    setTempo(decimal(detected.tempo));
+  };
+  const scaled = (factor: number) => bpm === null || readTempo(String(bpm * factor)) === null;
+  const edited = summary.chords.some((c) => c.edited);
+  return (
+    <details className="fix" open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary>{t.fix.heading}</summary>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          onApply(wanted);
+        }}
+      >
+        <div className="fix-fields">
+          <div className="fix-field">
+            <label htmlFor="fix-tempo">{t.fix.tempo}</label>
+            <span className="fix-tempo">
+              <button type="button" className="button small" title={t.fix.half} aria-label={t.fix.half} disabled={scaled(0.5)} onClick={() => scale(0.5)}>½×</button>
+              <input id="fix-tempo" className="num" inputMode="decimal" autoComplete="off" value={tempo} aria-invalid={bpm === null} aria-describedby="fix-tempo-note" onChange={(e) => setTempo(e.target.value)} />
+              <button type="button" className="button small" title={t.fix.double} aria-label={t.fix.double} disabled={scaled(2)} onClick={() => scale(2)}>2×</button>
+            </span>
+            <small id="fix-tempo-note" className={bpm === null ? "error-text" : undefined}>{bpm === null ? t.fix.badTempo : t.fix.found(decimal(detected.tempo))}</small>
+          </div>
+          <label className="fix-field">
+            {t.fix.meter}
+            <select
+              value={form.beats_per_bar ?? ""}
+              onChange={(e) => setForm({ ...form, beats_per_bar: (Number(e.target.value) || null) as NotesOverrides["beats_per_bar"], bar_shift: 0 })}
+            >
+              <option value="">{t.fix.auto(detected.meter)}</option>
+              {METERS.map((n) => <option key={n} value={n}>{n}/4</option>)}
+            </select>
+          </label>
+          <div className="fix-field">
+            <span>{t.fix.shift}</span>
+            <span className="stepper" role="group" aria-label={t.fix.shift}>
+              <button type="button" aria-label={t.fix.shiftBack} title={t.fix.shiftBack} disabled={form.bar_shift <= 1 - beats} onClick={() => shiftBy(-1)}>−</button>
+              <output>{t.fix.shifted(form.bar_shift)}</output>
+              <button type="button" aria-label={t.fix.shiftOn} title={t.fix.shiftOn} disabled={form.bar_shift >= beats - 1} onClick={() => shiftBy(1)}>+</button>
+            </span>
+          </div>
+          <label className="fix-field">
+            {t.fix.key}
+            <select value={keyValue(form.key)} onChange={(e) => setForm({ ...form, key: readKey(e.target.value) })}>
+              <option value="">{t.fix.auto(detected.key)}</option>
+              {KEYS.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
+            </select>
+          </label>
+        </div>
+        <div className="fix-actions">
+          <button type="submit" className="button small primary" disabled={busy || bpm === null || sameOverrides(wanted, given)}>{t.fix.apply}</button>
+          {!sameOverrides(wanted, AUTOMATIC) && <button type="button" className="button small" onClick={reset}>{t.fix.reset}</button>}
+          <p className="hint">{summary.detected && t.fix.intro}{edited && movesBeats(wanted, given) && <strong> {t.fix.losesEdits}</strong>}</p>
+        </div>
+      </form>
+    </details>
   );
 }
 

@@ -16,6 +16,7 @@ from test_server_desktop import FakeBridge
 
 from stemlab.server import pitching
 from stemlab.server.app import create_app
+from stemlab.server.jobs import JobManager
 
 
 class FakeShift:
@@ -233,7 +234,8 @@ def test_old_audio_plays_until_everything_is_ready(client, fake):
     assert client.app.state.is_busy() is False
 
 
-def test_new_setting_replaces_a_running_one(client, fake, data_dir):
+def test_new_setting_replaces_a_running_one(client, fake, data_dir, monkeypatch):
+    monkeypatch.setattr(pitching, "_CORES", 4)  # iki kanal birlikte çalışabilsin
     job = done_job(client)
     fake.gate.clear()
     put(client, job, {"bass": 1, "guitar": 5})
@@ -302,6 +304,27 @@ def test_parallel_limit_drops_while_separating(client, engine, fake, monkeypatch
     applied(client, job, dict.fromkeys(all_six, 2))
     assert fake.most == 1
     engine.gate.set()
+
+
+def test_saving_a_finished_separation_does_not_count(client, fake, monkeypatch):
+    """İş "done" göründükten sonra kaydı yavaş diske yazılırken kanallar tek tek beklemez."""
+    monkeypatch.setattr(pitching, "_CORES", 4)
+    saved, real = threading.Event(), JobManager._save
+
+    def slow(self, entry):
+        if entry.record.status == "done":
+            saved.wait(30)
+        real(self, entry)
+
+    monkeypatch.setattr(JobManager, "_save", slow)
+    job = done_job(client)
+    fake.gate.clear()
+    put(client, job, {"bass": 1, "guitar": 1})
+    try:
+        wait_for(lambda: fake.active == 2, timeout=10)
+        assert client.app.state.is_busy() is True
+    finally:
+        saved.set()
 
 
 def test_memory_limit(client, fake, monkeypatch):

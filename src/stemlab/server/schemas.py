@@ -324,6 +324,33 @@ class ChordOut(BaseModel):
     confidence: float  # 0..1, sade adın güveni
     detail_confidence: float  # 0..1, ayrıntılı adın güveni
     sure: bool  # ayrıntı kuşkulu değil
+    root: int | None = None  # 0 = Do … 11 = Si; None: akor yok
+    quality: str = "N"  # akor türü: "min", "sus4", "maj7" …
+    bass: int | None = None  # kökten farklı bas sesi
+    edited: bool = False  # elle düzeltildi
+
+
+class NotesKey(BaseModel):
+    tonic: int = Field(ge=0, le=11)  # 0 = Do … 11 = Si
+    mode: Literal["major", "minor"]
+
+
+class NotesOverrides(BaseModel):
+    """Elle verilen tempo, ölçü ve ton; boş alanlar kayıttan bulunur."""
+
+    # "half" ve "double", programın bulduğu tempoya göredir
+    tempo: Literal["half", "double"] | Annotated[float, Field(ge=20, le=400)] | None = None
+    beats_per_bar: Literal[3, 4, 6] | None = None
+    bar_shift: int = Field(default=0, ge=-5, le=5)  # ölçü başı kaç vuruş ileri
+    key: NotesKey | None = None
+
+
+class DetectedOut(BaseModel):
+    """Programın kendi bulduğu değerler; elle verilmiş olsa da değişmez."""
+
+    key: str
+    tempo: float
+    meter: str
 
 
 class NotesSummary(BaseModel):
@@ -341,6 +368,10 @@ class NotesSummary(BaseModel):
     chords: list[ChordOut] = []  # aralıksız; önceki sürümün sonuçlarında boş
     tuning_hz: float  # La4
     tuning_cents: float
+    overrides: NotesOverrides = NotesOverrides()
+    detected: DetectedOut | None = None  # önceki sürümün sonuçlarında yok
+    correctable: bool = False  # akorlar elle düzeltilebilir; önceki sürümün sonuçlarında hayır
+    edits_dropped: bool = False  # tempo ya da ölçü değişince elle düzeltilmiş akorlar bırakıldı
     parts: list[NotePartOut]  # gitar ve piyano yalnız yazıldıysa
     warnings: list[str]
     files: list[NoteFileOut]
@@ -358,6 +389,22 @@ class NotesRequest(BaseModel):
 
     guitar: bool = True
     piano: bool = True
+    overrides: NotesOverrides = NotesOverrides()
+    # Önceki sonucun notaları tempo ve tondan bağımsızdır; doğruysa sesten yeniden çıkarılmaz.
+    reuse: bool = False
+
+
+class ChordEditIn(BaseModel):
+    beats: int = Field(ge=1)
+    root: int | None = Field(default=None, ge=0, le=11)  # None: akor yok
+    quality: str = "N"
+    bass: int | None = Field(default=None, ge=0, le=11)
+
+
+class ChordsRequest(BaseModel):
+    """Şarkının bütün akorları, sırayla; ``None`` programın bulduklarına döner."""
+
+    chords: list[ChordEditIn] | None = Field(max_length=5000)
 
 
 class NotesFolderRequest(BaseModel):

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import itertools
+import re
 from collections.abc import Sequence
+from dataclasses import dataclass
 
 import numpy as np
 
@@ -30,18 +32,72 @@ _PEAK_DECAYS = (0.5, 0.85)
 _FALSE_THIRD = (-14.0, -4.0)  # sent: bozulma ürünü … çalınmış ses
 _STEADY_SECONDS = 0.02
 
+METERS = (3, 4, 6)  # elle verilebilen ölçüler; 6 vuruşlu ölçü 6/4 yazılır
+TEMPO_RANGE = (20, 400)
+# Elle verilen tempo, bulunanın (ya da yarısının, iki katının) bu oranda yakınındaysa odur
+_SAME_TEMPO = 0.005
+_KEY_PITCH = {
+    "C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11,
+    "Do": 0, "Re": 2, "Mi": 4, "Fa": 5, "Sol": 7, "La": 9, "Si": 11,
+}  # fmt: skip
+
+
+@dataclass(frozen=True)
+class Overrides:
+    """Elle verilen tempo, ölçü ve ton; verilmeyen alan kayıttan bulunur."""
+
+    tempo: float | str | None = None  # vuruş/dakika ya da bulunanın "half" / "double" hâli
+    beats_per_bar: int | None = None  # ``METERS``'den biri
+    bar_shift: int = 0  # bulunan ölçü başı bu kadar vuruş ileri (eksi: geri) alınır
+    key: tuple[int, str] | None = None  # (0 = Do … 11 = Si, "major" | "minor")
+
+    def __post_init__(self) -> None:
+        if isinstance(self.tempo, str):
+            if self.tempo not in ("half", "double"):
+                raise ValueError(f"Tempo sayı, 'half' ya da 'double' olmalı: {self.tempo}")
+        elif self.tempo is not None and not TEMPO_RANGE[0] <= self.tempo <= TEMPO_RANGE[1]:
+            raise ValueError("Tempo dakikada {}-{} vuruş olmalı.".format(*TEMPO_RANGE))
+        if self.beats_per_bar is not None and self.beats_per_bar not in METERS:
+            raise ValueError(f"Ölçü 3, 4 ya da 6 vuruşlu olabilir: {self.beats_per_bar}")
+        if self.key is not None and (self.key[0] not in range(12) or self.key[1] not in _PROFILES):
+            raise ValueError(f"Bilinmeyen ton: {self.key}")
+
+
+AUTOMATIC = Overrides()
+
+
+def parse_key(text: str) -> tuple[int, str]:
+    """ "Am", "F#m", "Bb" ya da "Lam", "Fa#m", "Sib" → ``(ton merkezi, tür)``."""
+    found = re.fullmatch(r"(Do|Re|Mi|Fa|Sol|La|Si|[A-G])([#b]?)(m?)", text.strip())
+    if not found:
+        raise ValueError(f"Ton anlaşılamadı: {text} (örnekler: C, Am, F#m, Bb, Sol, Rem)")
+    letter, sign, minor = found.groups()
+    tonic = _KEY_PITCH[letter] + {"#": 1, "b": -1}.get(sign, 0)
+    return tonic % 12, "minor" if minor else "major"
+
 
 def analyze_song(
     audio: np.ndarray,
     sample_rate: int,
     drums: np.ndarray | None = None,
     bass: np.ndarray | None = None,
+    overrides: Overrides = AUTOMATIC,
 ) -> SongInfo:
     """Şarkının ton, tempo, ölçü ve akort bilgisi.
 
     ``audio`` tam karışım olabilir; davulsuz karışım verilirse ton daha güvenilir çıkar.
     ``drums`` verilirse vuruşlar ondan, ``bass`` verilirse ton ve ölçü başı ondan da bulunur.
     """
+    return hear_song(audio, sample_rate, drums, bass).info(overrides)
+
+
+def hear_song(
+    audio: np.ndarray,
+    sample_rate: int,
+    drums: np.ndarray | None = None,
+    bass: np.ndarray | None = None,
+) -> Heard:
+    """``analyze_song``'un sesi inceleyen bölümü; sonucu elle verilen değerlerle de sorulabilir."""
     signal = mono(audio, sample_rate, _RATE)
     if is_silent(signal):
         raise ValueError("Ses boş; ton ve tempo bulunamaz.")
@@ -52,28 +108,93 @@ def analyze_song(
 
     chroma, tuning = _chroma(signal)
     low_chroma = _chroma(low, tuning)[0] if low is not None else None
-    keys = rank_keys(chroma, low_chroma)
-    best, second = keys[0], keys[1]
-
-    beats, steady, other = _beats(beat_source, len(signal) / _RATE)
-    meter, downbeat, sure = _meter(
-        beats, chroma if low_chroma is None else chroma + low_chroma, beat_source
-    )
-    return SongInfo(
-        tempo=float(60 / np.median(np.diff(beats))),
-        beats=tuple(float(b) for b in beats),
-        downbeat=downbeat,
-        beats_per_bar=meter,
-        meter_is_guess=not sure,
+    duration = len(signal) / _RATE
+    beats, steady, other = _beats(beat_source, duration)
+    return Heard(
+        keys=rank_keys(chroma, low_chroma),
+        beats=beats,
         steady=steady,
-        tempo_alternative=other,
-        tonic=best.tonic,
-        mode=best.mode,
-        key_confidence=float(np.clip((best.score - second.score) / 0.15, 0, 1)),
-        alternatives=tuple(keys[1:5]),
-        key_score=best.score,
+        other_tempo=other,
+        chroma=chroma if low_chroma is None else chroma + low_chroma,
+        beat_source=beat_source,
+        duration=duration,
         tuning_cents=100 * tuning,
     )
+
+
+@dataclass(frozen=True, eq=False)
+class Heard:
+    """Kayıtta bulunanlar: ton adayları, vuruşlar ve ölçüyü bulmaya yarayan veriler."""
+
+    keys: list[KeyGuess]  # iyiden kötüye, 24 ton
+    beats: np.ndarray
+    steady: bool
+    other_tempo: float | None
+    chroma: np.ndarray
+    beat_source: np.ndarray
+    duration: float
+    tuning_cents: float
+
+    def info(self, overrides: Overrides = AUTOMATIC) -> SongInfo:
+        best, second = self.keys[0], self.keys[1]
+        confidence = float(np.clip((best.score - second.score) / 0.15, 0, 1))
+        if overrides.key is not None:
+            best = next(k for k in self.keys if (k.tonic, k.mode) == overrides.key)
+            confidence = 1.0
+        beats, steady, other = self.beats, self.steady, self.other_tempo
+        if overrides.tempo is not None:
+            (beats, steady), other = self._counted(overrides.tempo), None
+        meter, downbeat, sure = _meter(
+            beats, self.chroma, self.beat_source, overrides.beats_per_bar
+        )
+        return SongInfo(
+            tempo=float(60 / np.median(np.diff(beats))),
+            beats=tuple(float(b) for b in beats),
+            downbeat=(downbeat + overrides.bar_shift) % meter,
+            beats_per_bar=meter,
+            meter_is_guess=not sure,
+            steady=steady,
+            tempo_alternative=other,
+            tonic=best.tonic,
+            mode=best.mode,
+            key_confidence=confidence,
+            alternatives=tuple([k for k in self.keys if k is not best][:4]),
+            key_score=best.score,
+            tuning_cents=self.tuning_cents,
+        )
+
+    def _counted(self, tempo: float | str) -> tuple[np.ndarray, bool]:
+        """İstenen tempodaki vuruşlar ve sabitliği.
+
+        Bulunanın yarısı, iki katı ve benzerleri bulunan vuruşlardan türetilir: kayıttan izlenen
+        zamanlar korunur. Başka tempoda sabit aralıklı ızgara ataklara en iyi oturduğu yere konur.
+        """
+        found = 60 / float(np.median(np.diff(self.beats)))
+        tempo = found * {"half": 0.5, "double": 2.0}[tempo] if isinstance(tempo, str) else tempo
+        steps = round(np.log2(tempo / found))
+        if abs(tempo / (found * 2.0**steps) - 1) > _SAME_TEMPO:
+            return _cover(self._fixed(60 / tempo), self.duration), True
+        beats = self.beats
+        for _ in range(steps):
+            beats = np.sort(np.r_[beats, (beats[:-1] + beats[1:]) / 2])
+        for _ in range(-steps):
+            accent = _accents(beats, self.chroma, self.beat_source)
+            odd = accent is not None and accent[1::2].mean() > accent[::2].mean()
+            first, period = beats[int(odd)], 2 * float(np.median(np.diff(beats)))
+            beats = beats[int(odd) :: 2]
+            if len(beats) < 2:
+                beats = np.array([first, first + period])
+        return _cover(beats, self.duration), self.steady
+
+    def _fixed(self, period: float) -> np.ndarray:
+        curve = flux(self.beat_source, _RATE)
+        curve = np.minimum(curve, np.percentile(curve, 99))
+        number = np.arange(max(2, int(self.duration / period)))
+        phase = np.arange(0, period, 0.005)
+        times = phase[:, None] + number * period
+        grid = np.arange(len(curve)) * HOP_SECONDS
+        score = np.interp(times, grid, curve, left=0, right=0).mean(axis=1)
+        return times[int(score.argmax())]
 
 
 # -- ton --------------------------------------------------------------------------------
@@ -311,15 +432,11 @@ def _other_tempo(envelope: np.ndarray, period: float) -> float | None:
 # -- ölçü --------------------------------------------------------------------------------
 
 
-def _meter(beats: np.ndarray, chroma: np.ndarray, signal: np.ndarray) -> tuple[int, int, bool]:
-    """``(ölçüdeki vuruş, ilk ölçü başının sırası, güvenilir mi)``.
-
-    Ölçü başında akor değişir ve pes vuruş (kick, bas) güçlüdür; vuruş başına bu iki
-    değerin 3 ya da 4'te bir yinelenmesine bakılır.
-    """
+def _accents(beats: np.ndarray, chroma: np.ndarray, signal: np.ndarray) -> np.ndarray | None:
+    """Vuruş başına ölçü başı olma belirtisi: akor değişimi ve pes vuruş (kick, bas)."""
     count = len(beats) - 1
     if count < 16:
-        return 4, 0, False
+        return None
     frame = np.clip((beats * _RATE / _CHROMA_HOP).astype(int), 0, chroma.shape[1] - 1)
     mean = np.stack(
         [chroma[:, a : max(b, a + 1)].mean(axis=1) for a, b in itertools.pairwise(frame)]
@@ -341,7 +458,21 @@ def _meter(beats: np.ndarray, chroma: np.ndarray, signal: np.ndarray) -> tuple[i
         values = np.minimum(values, np.percentile(values, 95))
         return (values - values.mean()) / max(float(values.std()), 1e-9)
 
-    accent = score(change) + 0.7 * score(at_beats(30, 120)) - 0.4 * score(at_beats(1500, 6000))
+    return score(change) + 0.7 * score(at_beats(30, 120)) - 0.4 * score(at_beats(1500, 6000))
+
+
+def _meter(
+    beats: np.ndarray, chroma: np.ndarray, signal: np.ndarray, known: int | None = None
+) -> tuple[int, int, bool]:
+    """``(ölçüdeki vuruş, ilk ölçü başının sırası, güvenilir mi)``.
+
+    Vuruş başına belirtilerin 3 ya da 4'te bir yinelenmesine bakılır. ``known``: ölçü elle
+    verilmiştir, yalnız başı aranır.
+    """
+    accent = _accents(beats, chroma, signal)
+    if accent is None:
+        return known or 4, 0, False
+    count = len(accent)
 
     def contrast(size: int) -> np.ndarray:
         """Her başlangıç için o vuruşların ortalaması, bölüm bölüm ölçülüp toplanmış."""
@@ -353,9 +484,10 @@ def _meter(beats: np.ndarray, chroma: np.ndarray, signal: np.ndarray) -> tuple[i
         return float(np.mean(near)) / max(float(accent.var()), 1e-9)
 
     four, three = strength(4), strength(3)
-    meter = 3 if three > four + 0.1 else 4
+    meter = known or (3 if three > four + 0.1 else 4)
     phases = contrast(meter)
     order = np.sort(phases)[::-1]
     spread = float(accent.std()) / np.sqrt(count / meter)
-    sure = abs(three - four) > 0.15 and order[0] - order[1] > 3 * spread
+    sure = known is not None or abs(three - four) > 0.15
+    sure = sure and order[0] - order[1] > 3 * spread
     return meter, int(phases.argmax()), bool(sure)

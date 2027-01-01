@@ -123,6 +123,32 @@ export interface NotesOptions {
   piano: boolean;
 }
 
+/** Values set by hand; null = found in the recording. */
+export interface NotesOverrides {
+  /** Beats per minute; "half" and "double" refer to the detected tempo. */
+  tempo: number | "half" | "double" | null;
+  beats_per_bar: 3 | 4 | 6 | null;
+  /** The bar lines move this many beats later. */
+  bar_shift: number;
+  /** tonic: 0 = C … 11 = B. */
+  key: { tonic: number; mode: "major" | "minor" } | null;
+}
+
+export interface NotesRequest extends NotesOptions {
+  overrides?: NotesOverrides;
+  /** Take the notes of the previous result instead of listening again; they do not depend on tempo, meter or key. */
+  reuse?: boolean;
+}
+
+/** One entry of `PUT /api/jobs/{id}/notes/chords`; the place follows from the lengths before it. */
+export interface ChordEdit {
+  beats: number;
+  /** 0 = C … 11 = B; null = no chord. */
+  root: number | null;
+  quality: string;
+  bass: number | null;
+}
+
 export interface NoteFile {
   name: string;
   /** null: covers the whole song. */
@@ -153,6 +179,12 @@ export interface Chord {
   detail_confidence: number;
   /** false: the full name is doubtful. */
   sure: boolean;
+  root: number | null;
+  /** "min", "sus4", "maj7" …; "N" without a chord. */
+  quality: string;
+  bass: number | null;
+  /** Changed by hand. */
+  edited: boolean;
 }
 
 export interface NotesSummary {
@@ -175,6 +207,13 @@ export interface NotesSummary {
   chords: Chord[];
   tuning_hz: number;
   tuning_cents: number;
+  overrides: NotesOverrides;
+  /** What was found in the recording, whatever was set by hand; null in results of an older version. */
+  detected: { key: string; tempo: number; meter: string } | null;
+  /** The chords can be edited; not in results of an older version. */
+  correctable: boolean;
+  /** Chords edited by hand were given up because the tempo or meter changed. */
+  edits_dropped: boolean;
   /** Bass, vocals and drums always (0 = nothing was written); guitar and piano only when written. */
   parts: { name: NotePart; count: number }[];
   warnings: string[];
