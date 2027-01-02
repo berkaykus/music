@@ -12,6 +12,8 @@ kanalları) ayırır; kullanıcı kanalları dinler ve WAV/FLAC/MP3 vb. olarak d
 | Sunucu | `src/stemlab/server/` | HTTP API, iş kuyruğu, dosya saklama, web arayüzünü sunma |
 | Web arayüzü | `web/` (Vite + React + TypeScript) | Yükleme, ilerleme, kanal mikseri, dışa aktarma |
 
+Arayüzün bir siteden açıldığı, aboneliğe bağlı ikinci çalışma biçimi: [CEVRIMICI.md](CEVRIMICI.md).
+
 Motor ile sunucu arasındaki arayüz `src/stemlab/types.py` dosyasında sabittir.
 Sunucu ile web arayüzü arasındaki arayüz aşağıdaki HTTP API'dir.
 

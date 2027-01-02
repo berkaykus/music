@@ -396,3 +396,82 @@ const tr = {
 export type Strings = typeof tr;
 export const t: Strings = tr;
 export const LOCALE = "tr-TR";
+
+/** Texts of the online build only; kept apart so the local build does not carry them. */
+export const online = {
+  offline: "Motora ya da siteye ulaşılamıyor. Bağlantı kendiliğinden yenilenir.",
+  models: "İlk kullanımda model iner (gitar 99 MB, piyano 49 MB); sonra yeniden indirilmez.",
+  errors: {
+    site: "Siteye ulaşılamadı. İnternet bağlantınızı denetleyip yeniden deneyin.",
+    engine: "Bilgisayarınızdaki stemlab motoruna ulaşılamadı.",
+    signedOut: "Oturumunuz kapandı. Yeniden oturum açın.",
+  },
+  signIn: {
+    heading: "Oturum açın",
+    lead: "Şarkılarınız bilgisayarınızda işlenir, siteye yüklenmez.",
+    email: "E-posta",
+    password: "Parola",
+    submit: "Oturum aç",
+    or: "ya da",
+    link: "E-postama oturum açma bağlantısı gönder",
+    linkHint: "Parola gerekmez. Hesabınız yoksa bu yolla açılır.",
+    linkSent: (email: string) => `${email} adresine bir bağlantı gönderildi. Bağlantıyı bu tarayıcıda açın.`,
+    needEmail: "Önce e-posta adresinizi yazın.",
+    wrong: "E-posta ya da parola yanlış.",
+    notConfirmed: "E-posta adresiniz henüz doğrulanmadı. Gelen kutunuzdaki bağlantıyı açın.",
+    tooMany: "Çok sık denendi. Birkaç dakika bekleyip yeniden deneyin.",
+    badLink: "Bağlantının süresi dolmuş ya da başka bir tarayıcıda açılmış. Yeni bir bağlantı isteyin.",
+    unreachable: "Hesap hizmetine ulaşılamadı. İnternet bağlantınızı denetleyin.",
+    notConfigured: "Sitenin hesap ayarları yapılmamış.",
+    failed: "Oturum açılamadı. Biraz sonra yeniden deneyin.",
+  },
+  account: {
+    open: "Hesap",
+    signOut: "Oturumu kapat",
+    plan: "Paket",
+    subscription: "Abonelik",
+  },
+  engine: {
+    searching: "Bilgisayarınızdaki stemlab motoru aranıyor…",
+    allow: "Tarayıcı, sitenin bu bilgisayardaki programlara erişmesi için izin isterse “İzin ver”i seçin.",
+    missing: "stemlab motoru çalışmıyor",
+    what: "Motor, şarkıları kanallarına ayıran ve bilgisayarınızda çalışan bir programdır. Ses dosyalarınız bilgisayarınızdan çıkmaz; site yalnızca arayüzü ve aboneliğinizi sağlar.",
+    installed: "Kuruluysa",
+    installedHint: "Başlat menüsünden stemlab motorunu açın. Motor açılınca bu sayfa kendiliğinden devam eder.",
+    notInstalled: "Kurulu değilse",
+    notInstalledHint: "Kurulum dosyasını indirip çalıştırın, sonra bu sayfaya dönün.",
+    outdated: "stemlab motoru güncellenmeli",
+    outdatedHint: (version: string) => `Bilgisayarınızdaki motorun sürümü (${version}) bu site için eski. Yeni sürümü indirip kurun; işleriniz korunur.`,
+    denied: "Tarayıcı motora erişimi engelliyor",
+    deniedHint: "Bu siteye yerel ağ izni verilmemiş. Motor bu bilgisayarda çalıştığı için izin gereklidir.",
+    deniedSteps: [
+      "Adres çubuğunun solundaki simgeye tıklayın.",
+      "“Yerel ağ erişimi” (ya da “Bu cihazdaki uygulamalar”) iznini “İzin ver” yapın.",
+      "Bu sayfaya dönüp “Yeniden dene”ye basın.",
+    ],
+    download: "Motoru indir",
+    retry: "Yeniden dene",
+    trying: "Deneniyor…",
+  },
+  upgrade: {
+    plan: "Bu işlem paketinizde yok",
+    limit: "Bugünkü hakkınız doldu",
+    features: {
+      separate: "Şarkı ayırma",
+      studio: "Stüdyo ön ayarı",
+      notes: "Nota ve akor çıkarma",
+      pitch: "Ton değiştirme",
+    },
+    planBody: (feature: string) => `${feature} abonelikle açılır. Hazır işlerinizi dinlemeyi ve indirmeyi sürdürebilirsiniz.`,
+    limitBody: (limit: number | undefined) =>
+      `Ücretsiz pakette günde ${limit ?? "sınırlı sayıda"} şarkı ayrılabilir. Hak yarın yenilenir; abonelikte günlük sınır yoktur.`,
+    go: "Aboneliğe bak",
+    later: "Şimdi değil",
+  },
+  subscription: {
+    heading: "Abonelik",
+    body: "Abonelik satışı henüz açılmadı. Fiyatlar ve ödeme yöntemi belli olunca burada yer alacak.",
+    current: (plan: string) => `Şu anki paketiniz: ${plan}`,
+    back: "Uygulamaya dön",
+  },
+};

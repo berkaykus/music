@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { ApiError, api } from "../api/client";
+import { ApiError, api, streamUrlOnline } from "../api/client";
 import type { Job } from "../api/types";
 
 export const isActive = (job: Job) => job.status === "queued" || job.status === "running";
@@ -36,7 +36,12 @@ export function useJob(id: string) {
         else again();
         return;
       }
-      stream = new EventSource(api.eventsUrl(id));
+      if (__ONLINE__) {
+        const url = await streamUrlOnline(api.eventsUrl(id)).catch(() => null);
+        if (closed) return;
+        if (!url) return again();
+        stream = new EventSource(url);
+      } else stream = new EventSource(api.eventsUrl(id));
       stream.addEventListener("job", (event) => {
         const next = JSON.parse((event as MessageEvent<string>).data) as Job;
         setJob(next);

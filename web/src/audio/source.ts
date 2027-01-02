@@ -1,3 +1,4 @@
+import { fetchOnline } from "../api/client";
 import { indexMp3, type Mp3Index } from "./mp3";
 
 /** Frames decoded before the wanted range, so the bit reservoir and filter bank have settled. */
@@ -73,7 +74,7 @@ class WholeSource implements SampleSource {
 }
 
 export async function openSource(url: string, signal: AbortSignal, fallbackRate = 44100): Promise<SampleSource> {
-  const res = await fetch(url, { signal });
+  const res = await (__ONLINE__ ? fetchOnline(url, { signal }) : fetch(url, { signal }));
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const bytes = await res.arrayBuffer();
   const index = indexMp3(new Uint8Array(bytes));

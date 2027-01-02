@@ -9,6 +9,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "build": "tsc --noEmit && vite build",
+    "build:online": "tsc --noEmit && vite build --mode online",
     "preview:mock": "vite preview --mode mock"
   },
   "dependencies": {

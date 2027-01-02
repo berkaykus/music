@@ -242,8 +242,14 @@ def system_folders(data: Path) -> dict[str, Path]:
 
 
 def build_system_router(
-    device: DeviceProbe, data: Path, jobs: Path, task: GpuPackTask, desktop: Callable[[], bool]
+    device: DeviceProbe,
+    data: Path,
+    jobs: Path,
+    task: GpuPackTask,
+    desktop: Callable[[], bool],
+    show_paths: bool = True,
 ) -> APIRouter:
+    """``show_paths``: klasör yolları kullanıcı adını içerir; çevrimiçi kipte siteye verilmez."""
     router = APIRouter(prefix="/api/system")
     folders = system_folders(data)
     sizes = Cached(lambda: (folder_size(jobs), folder_size(folders["models"])), SIZE_TTL)
@@ -264,7 +270,9 @@ def build_system_router(
             device_name=info.name,
             backend=info.backend,
             ready=info.ready,
-            paths=PathsOut(**{name: str(path) for name, path in folders.items()}),
+            paths=PathsOut(
+                **{name: str(path) if show_paths else "" for name, path in folders.items()}
+            ),
             disk=DiskOut(
                 jobs_bytes=jobs_bytes,
                 models_bytes=models_bytes,

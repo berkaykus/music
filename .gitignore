@@ -8,6 +8,7 @@ data/
 .models/
 *.egg-info/
 /dist/
+/web/dist-online/
 build/
 .env
 .DS_Store

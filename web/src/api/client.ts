@@ -2,6 +2,22 @@ import type { ChordEdit, ExportRequest, FolderExport, FolderName, Health, Job, J
 
 const BASE = "/api";
 
+/** How the online build reaches the engine and proves the subscription; see `online/transport.ts`. */
+export interface OnlineTransport {
+  send(path: string, init?: RequestInit): Promise<Response>;
+  signedUrl(path: string): Promise<string>;
+  uploadTarget(preset: string): Promise<UploadTarget>;
+}
+export interface UploadTarget {
+  base: string;
+  authorization: string;
+  /** Called with the status of the finished upload. */
+  settled(status: number, code: string | undefined): void;
+}
+let online: OnlineTransport;
+/** Called once before the app is shown; the local build has no such call. */
+export const goOnline = (transport: OnlineTransport) => void (online = transport);
+
 /** Server answered with an error; `message` is its `detail` text when there is one. */
 export class ApiError extends Error {
   constructor(
@@ -21,10 +37,14 @@ function detailOf(body: unknown): string | null {
 }
 
 async function request(path: string, init?: RequestInit): Promise<Response> {
-  const res = await fetch(BASE + path, init);
+  const res = __ONLINE__ ? await online.send(BASE + path, init) : await fetch(BASE + path, init);
   if (!res.ok) throw new ApiError(res.status, detailOf(await res.json().catch(() => null)));
   return res;
 }
+
+/** Online only: audio and the event stream are addressed by URL and do not pass through `request`. */
+export const fetchOnline = (url: string, init: RequestInit) => online.send(url, init);
+export const streamUrlOnline = (url: string) => online.signedUrl(url);
 
 const get = async <T>(path: string, signal?: AbortSignal) => (await request(path, { signal })).json() as Promise<T>;
 
@@ -103,7 +123,7 @@ export const api = {
       form.append("options", JSON.stringify(options));
       form.append("file", file);
       const xhr = new XMLHttpRequest();
-      xhr.open("POST", `${BASE}/jobs`);
+      if (!__ONLINE__) xhr.open("POST", `${BASE}/jobs`);
       xhr.responseType = "json";
       xhr.upload.onprogress = (e) => e.lengthComputable && onProgress(e.loaded / e.total);
       xhr.onload = () =>
@@ -113,7 +133,16 @@ export const api = {
       xhr.onerror = () => reject(new TypeError("network"));
       xhr.onabort = () => reject(new DOMException("aborted", "AbortError"));
       signal.addEventListener("abort", () => xhr.abort());
-      xhr.send(form);
+      if (!__ONLINE__) xhr.send(form);
+      else
+        online.uploadTarget(options.preset).then((target) => {
+          signal.throwIfAborted();
+          xhr.open("POST", `${target.base}${BASE}/jobs`);
+          xhr.setRequestHeader("authorization", target.authorization);
+          xhr.addEventListener("load", () => target.settled(xhr.status, (xhr.response as { code?: string } | null)?.code));
+          xhr.addEventListener("error", () => target.settled(0, undefined));
+          xhr.send(form);
+        }).catch(reject);
     });
   },
 

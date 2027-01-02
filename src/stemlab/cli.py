@@ -171,7 +171,7 @@ def _parser() -> argparse.ArgumentParser:
 
     serve = commands.add_parser("serve", help="web arayüzünü ve HTTP API'yi başlat")
     serve.add_argument("--host", default="127.0.0.1")
-    serve.add_argument("--port", type=int, default=8000)
+    serve.add_argument("--port", type=int, help="varsayılan 8000; çevrimiçi kipte 47615")
     serve.add_argument(
         "--data-dir", type=Path, help="iş klasörü (varsayılan: kullanıcı veri klasörü)"
     )
@@ -393,12 +393,17 @@ def _serve(args: argparse.Namespace) -> int:
     import uvicorn
 
     from .server.app import create_app
+    from .server.online import ONLINE_PORT, OnlineConfigError, is_online
 
+    try:
+        online = is_online()
+        app = create_app(data_dir=args.data_dir, bind_host=args.host)
+    except OnlineConfigError as exc:
+        print(f"Hata: {exc}", file=sys.stderr)
+        return 2
+    port = args.port if args.port is not None else (ONLINE_PORT if online else 8000)
     # Açık /events akışları Ctrl+C'yi bekletmesin.
-    uvicorn.run(
-        create_app(data_dir=args.data_dir, bind_host=args.host),
-        host=args.host, port=args.port, timeout_graceful_shutdown=3,
-    )  # fmt: skip
+    uvicorn.run(app, host=args.host, port=port, timeout_graceful_shutdown=3)
     return 0
 
 

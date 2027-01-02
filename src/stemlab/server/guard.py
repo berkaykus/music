@@ -86,23 +86,29 @@ class LocalRequestGuard:
             or (address is not None and ipaddress.ip_address(address).is_loopback)
         )
 
-    def _allowed(self, scope: Scope) -> bool:
-        headers = scope["headers"]
-        hosts = [v.decode("latin-1") for k, v in headers if k == b"host"]
-        origins = [v.decode("latin-1") for k, v in headers if k == b"origin"]
+    def _target(self, scope: Scope) -> tuple[str, int] | None:
+        """İsteğin ``Host`` başlığındaki adres; sunucunun kendi adresi değilse None."""
+        hosts = [v.decode("latin-1") for k, v in scope["headers"] if k == b"host"]
         server = scope.get("server")
-        if len(hosts) != 1 or len(origins) > 1 or not server:
-            return False
+        if len(hosts) != 1 or not server:
+            return None
         scheme = "https" if scope.get("scheme") in ("https", "wss") else "http"
         target = _split_host(hosts[0], _DEFAULT_PORTS[scheme])
         if target is None or target[1] != server[1]:
-            return False
+            return None
         name = target[0]
         if name not in self._names:
             # Ağa açık sunucuda, bağlantının gerçekten geldiği yerel adres de geçerlidir.
             address = _canonical_ip(name)
             if not self._network or address is None or address != _canonical_ip(server[0]):
-                return False
+                return None
+        return target
+
+    def _allowed(self, scope: Scope) -> bool:
+        target = self._target(scope)
+        origins = [v.decode("latin-1") for k, v in scope["headers"] if k == b"origin"]
+        if target is None or len(origins) > 1:
+            return False
         if not origins:
             return True
         origin = _split_origin(origins[0].lower())

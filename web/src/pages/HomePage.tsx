@@ -30,7 +30,7 @@ function Notice({ onSettings }: { onSettings: () => void }) {
   const state = gpuState(system);
   const text = lowSpace(system)
     ? t.storage.notice(bytes(system.disk.free_bytes))
-    : !system.gpu_pack.nvidia_detected
+    : __ONLINE__ || !system.gpu_pack.nvidia_detected
       ? null
       : state === "available" || state === "error"
         ? t.gpu.noticeAvailable

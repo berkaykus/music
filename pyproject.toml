@@ -14,6 +14,8 @@ dependencies = [
     "uvicorn[standard]>=0.30",
     "python-multipart>=0.0.9",
     "pydantic>=2.7",
+    # İmza denetimi; yalnızca çevrimiçi kipte yüklenir (docs/CEVRIMICI.md).
+    "cryptography>=44",
 ]
 
 [project.optional-dependencies]

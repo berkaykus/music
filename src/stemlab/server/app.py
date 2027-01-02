@@ -36,6 +36,7 @@ from .folders import DesktopFolders, export_to_folder, write_to_folder
 from .guard import LocalRequestGuard, NoFraming
 from .jobs import JobEntry, JobManager, MissingFileError
 from .notes import NotesManager
+from .online import install_online, load_config, require_preset
 from .pitching import ORIGINAL, PitchManager
 from .previews import SOURCE_PREVIEW
 from .schemas import (
@@ -131,6 +132,9 @@ def create_app(
     ``desktop`` verilirse klasör uç noktaları açılır. ``bind_host`` sunucunun dinleyeceği
     adrestir; istek denetimi buna göre yapılır (kapı, gelen bağlantıdan okunur).
     """
+    online = load_config(bind_host)
+    if online is not None and desktop is not None:
+        raise ValueError("Masaüstü penceresi çevrimiçi kipte açılamaz; 'stemlab serve' kullanın.")
     if engine is None:
         from stemlab.engine import get_engine
 
@@ -175,7 +179,7 @@ def create_app(
         return exporting or working or gpu_task.is_busy()
 
     app.state.is_busy = is_busy
-    dev = os.environ.get("STEMLAB_DEV_CORS") == "1"
+    dev = online is None and os.environ.get("STEMLAB_DEV_CORS") == "1"
     if dev:
         app.add_middleware(
             CORSMiddleware,
@@ -190,7 +194,10 @@ def create_app(
             ],
         )
     # Son eklenen en dıştadır: denetim her şeyden önce çalışır.
-    app.add_middleware(LocalRequestGuard, bind_host=bind_host, allow_dev_origins=dev)
+    if online is None:
+        app.add_middleware(LocalRequestGuard, bind_host=bind_host, allow_dev_origins=dev)
+    else:
+        install_online(app, online, storage.root)
     app.add_middleware(NoFraming)
     _add_error_handlers(app)
 
@@ -242,6 +249,7 @@ def create_app(
 
             def accept() -> Job:
                 options = _parse_options(engine, upload.options)
+                require_preset(request, options.preset)
                 info = _probe(engine, upload.path)
                 return manager.submit(upload.path, upload.filename, info, options)
 
@@ -386,6 +394,7 @@ def create_app(
             storage.jobs,
             gpu_task,
             desktop=lambda: folders is not None and folders.available,
+            show_paths=online is None,
         )
     )
     if folders is not None:  # köprü yoksa bu yollar yoktur (404)
@@ -437,7 +446,8 @@ def create_app(
     async def unknown_api(rest: str) -> None:
         raise HTTPException(404, "Böyle bir API yolu yok.")
 
-    app.include_router(build_web_router(web_dist_dir()))
+    if online is None:  # çevrimiçi kipte arayüz siteden gelir
+        app.include_router(build_web_router(web_dist_dir()))
     return app
 
 

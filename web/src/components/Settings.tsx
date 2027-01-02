@@ -29,7 +29,7 @@ export function Settings({ onClose }: { onClose: () => void }) {
               </dd>
             </dl>
           </section>
-          <GpuPack system={system} />
+          {!__ONLINE__ && <GpuPack system={system} />}
           <Storage system={system} />
         </>
       ) : (
