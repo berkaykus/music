@@ -26,6 +26,13 @@ export const PLANS = {
   paid: { label: "Abonelik", features: ["separate", "studio", "notes", "pitch"], daily: {} }, // karar verilecek
 } as const satisfies Record<string, Plan>;
 
+/**
+ * Abonelik fiyatı (ABD doları). 2 Ocak 2027'de bakılan benzer ürünlerin aylık fiyatı çoğunlukla
+ * 9,99–10 dolar, yıllığı 90–100 dolardı; fiyat bunun yarısı olarak seçildi. Ödeme sağlayıcısı
+ * seçilince oradaki ürün kaydı bu değerlerle açılır.
+ */
+export const PRICES = { currency: "USD", monthly: 4.99, yearly: 44.99 } as const;
+
 export type PlanId = keyof typeof PLANS;
 export const DEFAULT_PLAN: PlanId = "free";
 
